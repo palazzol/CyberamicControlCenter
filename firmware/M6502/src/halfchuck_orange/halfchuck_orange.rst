@@ -13,27 +13,27 @@
                              13 ;       This image was recovered from a 2708 with an orange label
                              14 ;
                              15 
-                     0050    16 RAM_50  = 0x0050    ; decremented every 1ms
-                     0051    17 RAM_51  = 0x0051    ; decremented every 1ms
-                     0052    18 RAM_52  = 0x0052    ; decremented every 1ms
-                     0053    19 RAM_53  = 0x0053    ; decremented every 1ms, resets to 100
-                     0054    20 RAM_54  = 0x0054    ; decremented every 0.1s
-                     0055    21 RAM_55  = 0x0055    ; decremented every 0.1s, resets to 100
-                     0056    22 RAM_56  = 0x0056    ; decremented every 10s
-                     0057    23 RAM_57  = 0x0057    ; temp timer storage
-                     0058    24 RAM_58  = 0x0058    ; zero crossing counter
-                     0059    25 RAM_59  = 0x0059    ; track counter
-                     005A    26 RAM_5A  = 0x005A    ; number of PROG button presses
-                     005B    27 RAM_5B  = 0x005B    ; 0x00=PROG was not pushed, 0x80=Prog was pushed
-                     005C    28 RAM_5C  = 0x005C    ; storage for incoming serial byte (& 0x7F)
-                     005D    29 RAM_5D  = 0x005D    ; bitmask for solenoids
-                     005E    30 RAM_5E  = 0x005E    ; current channel serial byte
-                     005F    31 RAM_5F  = 0x005F    ; temp timer storage
-                     0060    32 RAM_60  = 0x0060    ; agc mic level
-                     0061    33 RAM_61  = 0x0061    ; agc mic level accumulator
-                     0062    34 RAM_62  = 0x0062    ; agc mic sample counter
-                     0063    35 RAM_63  = 0x0063    ; agc calculated gain value
-                     0064    36 RAM_64  = 0x0064    ; current channel port address
+                     0050    16 TIMER_1MS_A     = 0x0050    ; decremented every 1ms
+                     0051    17 TIMER_1MS_B     = 0x0051    ; decremented every 1ms
+                     0052    18 TIMER_1MS_C     = 0x0052    ; decremented every 1ms
+                     0053    19 TIMER_1MS_R     = 0x0053    ; decremented every 1ms, resets to 100
+                     0054    20 TIMER_100MS_A   = 0x0054    ; decremented every 0.1s
+                     0055    21 TIMER_100MS_R   = 0x0055    ; decremented every 0.1s, resets to 100
+                     0056    22 TIMER_10S       = 0x0056    ; decremented every 10s
+                     0057    23 TIMER_TMP1      = 0x0057    ; temp timer storage
+                     0058    24 ZEROCROSS_CTR   = 0x0058    ; zero crossing counter
+                     0059    25 TRACK_CTR       = 0x0059    ; track counter
+                     005A    26 PROG_CTR        = 0x005A    ; number of PROG button presses
+                     005B    27 PROG_STATE      = 0x005B    ; 0x00=PROG was not pushed, 0x80=Prog was pushed
+                     005C    28 TAPE_BYTE       = 0x005C    ; storage for incoming serial byte (& 0x7F)
+                     005D    29 SOL_MASK        = 0x005D    ; bitmask for solenoids
+                     005E    30 CURR_CHANNEL    = 0x005E    ; current channel serial byte
+                     005F    31 TIMER_TMP       = 0x005F    ; temp timer storage
+                     0060    32 AGC_LEVEL       = 0x0060    ; agc mic level
+                     0061    33 AGC_ACCUM       = 0x0061    ; agc mic level accumulator
+                     0062    34 AGC_SAMPLES     = 0x0062    ; agc mic sample counter
+                     0063    35 AGC_GAIN        = 0x0063    ; agc calculated gain value
+                     0064    36 CURR_PORT       = 0x0064    ; current channel port address
                              37 
                              38         .include "../../include/ptt6502.def"
                               1 
@@ -76,9 +76,9 @@
                      009C    38 board_8_periph$ddr_reg_a        = 0x009C
                      009E    39 board_8_periph$ddr_reg_b        = 0x009E
                              40 
-                             41 ; UART / Board Select 11
-                     0101    42 UART_01                         = 0x0101
-                     0102    43 UART_02                         = 0x0102
+                             41 ; UART / Board Select 11 - 6850?
+                     0101    42 UART_01                         = 0x0101    ; 6850 Data Register (read RX / write TX)
+                     0102    43 UART_02                         = 0x0102    ; 6850 Control (write) / Status (read) Register
                              44 
                              45 ; 1st 6532 on CPU board
                      0200    46 U18_PORTA                       = 0x0200
@@ -89,9 +89,9 @@
                      0205    51 U18_edge_detect_control_DI_pos  = 0x0205
                      0206    52 U18_06                          = 0x0206    
                      0215    53 U18_timer_8T_DI                 = 0x0215
-                     0217    54 U18_17                          = 0x0217
+                     0217    54 U18_17                          = 0x0217    ; timer div by 1024, disable interrupt
                      021C    55 U18_1C                          = 0x021C    ; timer div by 1, enable interrupt
-                     021D    56 U18_1D                          = 0x021D    ; timer div by 1, disable interrupt
+                     021D    56 U18_1D                          = 0x021D    ; timer div by 8, enable interrupt
                              57 
                              58 ; 2nd 6532 on CPU board
                      0280    59 U19_PORTA                       = 0x0280
@@ -162,49 +162,49 @@
    1C47 8D 83 03      [ 4]   74         sta     audio_control_reg_b                     ; audio CB2 is Write strobe (Unused)
    1C4A 8D 81 03      [ 4]   75         sta     audio_control_reg_a                     ; audio CA2 is Read strobe (Unused)
    1C4D A9 64         [ 2]   76         lda     #0x64
-   1C4F 85 53         [ 3]   77         sta     RAM_53                                  ; 100 - init 1 msec master counter
+   1C4F 85 53         [ 3]   77         sta     TIMER_1MS_R                             ; 100 - init 1 msec master counter
    1C51 A9 30         [ 2]   78         lda     #0x30
-   1C53 85 56         [ 3]   79         sta     RAM_56                                  ; Init an 8 minute timer
+   1C53 85 56         [ 3]   79         sta     TIMER_10S                               ; Init an 8 minute timer
    1C55 A9 64         [ 2]   80         lda     #0x64
-   1C57 85 55         [ 3]   81         sta     RAM_55                                  ; 100 - init 0.1 sec master counter
+   1C57 85 55         [ 3]   81         sta     TIMER_100MS_R                           ; 100 - init 0.1 sec master counter
    1C59 A9 10         [ 2]   82         lda     #0x10                                   ; 16
-   1C5B 85 63         [ 3]   83         sta     RAM_63                                  ; Set initial AGC gain value
+   1C5B 85 63         [ 3]   83         sta     AGC_GAIN                                ; Set initial AGC gain value
    1C5D A9 10         [ 2]   84         lda     #TAPEMODE_STOP
    1C5F 20 55 1D      [ 6]   85         jsr     TAPECMD                                 ; STOP tape
    1C62 A9 28         [ 2]   86         lda     #0x28                                   ; this will count 4 seconds
-   1C64 85 54         [ 3]   87         sta     RAM_54
+   1C64 85 54         [ 3]   87         sta     TIMER_100MS_A
    1C66 A9 64         [ 2]   88         lda     #0x64                                   ; reset master timer
-   1C68 85 53         [ 3]   89         sta     RAM_53
+   1C68 85 53         [ 3]   89         sta     TIMER_1MS_R
    1C6A                      90 $1:
    1C6A 20 6B 1E      [ 6]   91         jsr     TUPDATE                                 ; do not much for 4 seconds
-   1C6D A5 54         [ 3]   92         lda     RAM_54
+   1C6D A5 54         [ 3]   92         lda     TIMER_100MS_A
    1C6F D0 F9         [ 4]   93         bne     $1
    1C71                      94 REWIND:
    1C71 A9 40         [ 2]   95         lda     #TAPEMODE_REWIND
    1C73 20 69 1D      [ 6]   96         jsr     TAPESET                                 ; REWIND tape
    1C76                      97 $22:
    1C76 A9 00         [ 2]   98         lda     #0x00
-   1C78 85 58         [ 3]   99         sta     RAM_58                                  ; counter to zero
+   1C78 85 58         [ 3]   99         sta     ZEROCROSS_CTR                           ; counter to zero
                             100 ; Look for the long tone at the beginning of tape
    1C7A                     101 $2:
    1C7A 20 6B 1E      [ 6]  102         jsr     TUPDATE                                 ; housekeeping
    1C7D AD 03 03      [ 4]  103         lda     transport_control_reg_b                 ; loop until we see tone marking beginning of tape
    1C80 10 F8         [ 4]  104         bpl     $2
    1C82 A9 06         [ 2]  105         lda     #0x06
-   1C84 85 54         [ 3]  106         sta     RAM_54                                  ; set 0.6 second timer
+   1C84 85 54         [ 3]  106         sta     TIMER_100MS_A                           ; set 0.6 second timer
    1C86 A9 64         [ 2]  107         lda     #0x64                                   ; 100 rising edge transitions
-   1C88 85 53         [ 3]  108         sta     RAM_53
+   1C88 85 53         [ 3]  108         sta     TIMER_1MS_R
    1C8A                     109 $3:
    1C8A 20 6B 1E      [ 6]  110         jsr     TUPDATE                                 ; housekeeping
    1C8D AD 03 03      [ 4]  111         lda     transport_control_reg_b                 ; loop until 100 transport CB1 rising edges or 0.6 secs expired
    1C90 10 0B         [ 4]  112         bpl     $4                                      ; (> 83.333 Hz for 100 zero crossings)
-   1C92 E6 58         [ 5]  113         inc     RAM_58                                  ; count transitions
+   1C92 E6 58         [ 5]  113         inc     ZEROCROSS_CTR                           ; count transitions
    1C94 AD 02 03      [ 4]  114         lda     transport_periph$ddr_reg_b
-   1C97 A5 58         [ 3]  115         lda     RAM_58
+   1C97 A5 58         [ 3]  115         lda     ZEROCROSS_CTR
    1C99 C9 64         [ 2]  116         cmp     #0x64
    1C9B B0 0B         [ 4]  117         bcs     FINDTRK                                 ; happened 100 times, tape is at the beginning, jump ahead
    1C9D                     118 $4:
-   1C9D A5 54         [ 3]  119         lda     RAM_54
+   1C9D A5 54         [ 3]  119         lda     TIMER_100MS_A
    1C9F D0 E9         [ 4]  120         bne     $3
    1CA1 4C 76 1C      [ 3]  121         jmp     $22
                             122 ; unused instructions start
@@ -216,17 +216,17 @@
    1CA8 A9 20         [ 2]  128         lda     #TAPEMODE_FFWD
    1CAA 20 69 1D      [ 6]  129         jsr     TAPESET                                 ; FFWD tape
    1CAD A9 19         [ 2]  130         lda     #0x19
-   1CAF 85 54         [ 3]  131         sta     RAM_54                                  ; 2.5 secs
+   1CAF 85 54         [ 3]  131         sta     TIMER_100MS_A                           ; 2.5 secs
    1CB1 A9 64         [ 2]  132         lda     #0x64
-   1CB3 85 53         [ 3]  133         sta     RAM_53
+   1CB3 85 53         [ 3]  133         sta     TIMER_1MS_R
    1CB5                     134 $5:
    1CB5 20 6B 1E      [ 6]  135         jsr     TUPDATE                                 ; do housekeeping stuff
-   1CB8 A5 54         [ 3]  136         lda     RAM_54
+   1CB8 A5 54         [ 3]  136         lda     TIMER_100MS_A
    1CBA D0 F9         [ 4]  137         bne     $5
    1CBC A9 00         [ 2]  138         lda     #0x00
-   1CBE 85 59         [ 3]  139         sta     RAM_59
+   1CBE 85 59         [ 3]  139         sta     TRACK_CTR
    1CC0 20 78 1D      [ 6]  140         jsr     WAITTONE                                ; wait for tone signaling beginning of track
-   1CC3 E6 59         [ 5]  141         inc     RAM_59
+   1CC3 E6 59         [ 5]  141         inc     TRACK_CTR
    1CC5 A9 10         [ 2]  142         lda     #TAPEMODE_STOP
    1CC7 20 55 1D      [ 6]  143         jsr     TAPECMD                                 ; STOP tape
    1CCA A9 80         [ 2]  144         lda     #TAPEMODE_PLAY
@@ -238,15 +238,15 @@
    1CDA                     150 WAITPLAY:
    1CDA 20 6B 1E      [ 6]  151         jsr     TUPDATE                                 ; do housekeeping stuff
    1CDD 20 0C 1F      [ 6]  152         jsr     AGCUPD                                  ; do AGC Mic Logic
-   1CE0 A5 5A         [ 3]  153         lda     RAM_5A                                  ; wait until we are triggered
+   1CE0 A5 5A         [ 3]  153         lda     PROG_CTR                                ; wait until we are triggered
    1CE2 D0 10         [ 4]  154         bne     STARTPLAY                                   ; then jump
    1CE4 A9 02         [ 2]  155         lda     #0x02                                   ; else
    1CE6 8D 80 02      [ 4]  156         sta     U19_PORTA                               ; turn on RESET button light
    1CE9 A9 00         [ 2]  157         lda     #0x00
-   1CEB 8D 02 02      [ 4]  158         sta     U18_PORTB                               ; turn on all other button lights
-   1CEE A5 56         [ 3]  159         lda     RAM_56                                  ; has the 8 minute timer run out?
+   1CEB 8D 02 02      [ 4]  158         sta     U18_PORTB                               ; turn off all other button lights
+   1CEE A5 56         [ 3]  159         lda     TIMER_10S                               ; has the 8 minute timer run out?
    1CF0 D0 E8         [ 4]  160         bne     WAITPLAY                                ; no, keep looping
-   1CF2 E6 5A         [ 5]  161         inc     RAM_5A                                  ; yes, simulate a PROG button press
+   1CF2 E6 5A         [ 5]  161         inc     PROG_CTR                                ; yes, simulate a PROG button press
                             162 ;   we have been started!
    1CF4                     163 STARTPLAY:
    1CF4 20 32 1D      [ 6]  164         jsr     INITBRDS                                ; init the boards
@@ -257,15 +257,15 @@
    1D01 A9 80         [ 2]  169         lda     #TAPEMODE_PLAY
    1D03 20 55 1D      [ 6]  170         jsr     TAPECMD                                 ; PLAY tape
    1D06 20 A6 1D      [ 6]  171         jsr     WAITCD                                  ; wait for carrier
-   1D09 C6 5A         [ 5]  172         dec     RAM_5A                                  ; no longer triggered
+   1D09 C6 5A         [ 5]  172         dec     PROG_CTR                                ; no longer triggered
    1D0B 20 CC 1D      [ 6]  173         jsr     PLAYTRK                                 ; play a track!
    1D0E 20 32 1D      [ 6]  174         jsr     INITBRDS                                ; init the boards
    1D11 A9 30         [ 2]  175         lda     #0x30
-   1D13 85 56         [ 3]  176         sta     RAM_56                                  ; set an 8 minute timer
+   1D13 85 56         [ 3]  176         sta     TIMER_10S                               ; set an 8 minute timer
    1D15 A9 64         [ 2]  177         lda     #0x64
-   1D17 85 55         [ 3]  178         sta     RAM_55
-   1D19 E6 59         [ 5]  179         inc     RAM_59                                  ; track counter
-   1D1B A5 59         [ 3]  180         lda     RAM_59
+   1D17 85 55         [ 3]  178         sta     TIMER_100MS_R
+   1D19 E6 59         [ 5]  179         inc     TRACK_CTR                               ; track counter
+   1D1B A5 59         [ 3]  180         lda     TRACK_CTR
    1D1D C9 1A         [ 2]  181         cmp     #0x1A                                   ; 26?
    1D1F 90 03         [ 4]  182         bcc     NEXTTRK
    1D21 4C 71 1C      [ 3]  183         jmp     REWIND                                  ; rewind the tape after the total number of tracks are done
@@ -309,10 +309,10 @@
    1D55                     221 TAPECMD:
    1D55 8D 02 03      [ 4]  222         sta     transport_periph$ddr_reg_b              ; enable output line
    1D58 A9 FF         [ 2]  223         lda     #0xFF
-   1D5A 85 50         [ 3]  224         sta     RAM_50
+   1D5A 85 50         [ 3]  224         sta     TIMER_1MS_A
    1D5C                     225 $6:
    1D5C 20 6B 1E      [ 6]  226         jsr     TUPDATE                                 ; check for PROG button push
-   1D5F A5 50         [ 3]  227         lda     RAM_50
+   1D5F A5 50         [ 3]  227         lda     TIMER_1MS_A
    1D61 D0 F9         [ 4]  228         bne     $6
    1D63 A9 00         [ 2]  229         lda     #0x00
    1D65 8D 02 03      [ 4]  230         sta     transport_periph$ddr_reg_b
@@ -325,10 +325,10 @@
    1D69                     237 TAPESET:
    1D69 8D 02 03      [ 4]  238         sta     transport_periph$ddr_reg_b
    1D6C A9 FA         [ 2]  239         lda     #0xFA
-   1D6E 85 50         [ 3]  240         sta     RAM_50
+   1D6E 85 50         [ 3]  240         sta     TIMER_1MS_A
    1D70                     241 $7:
    1D70 20 6B 1E      [ 6]  242         jsr     TUPDATE
-   1D73 A5 50         [ 3]  243         lda     RAM_50
+   1D73 A5 50         [ 3]  243         lda     TIMER_1MS_A
    1D75 D0 F9         [ 4]  244         bne     $7
    1D77 60            [ 6]  245         rts
                             246 ;
@@ -337,27 +337,27 @@
                             249 ;
    1D78                     250 WAITTONE:
    1D78 A9 00         [ 2]  251         lda     #0x00
-   1D7A 85 58         [ 3]  252         sta     RAM_58
+   1D7A 85 58         [ 3]  252         sta     ZEROCROSS_CTR
                             253 ; wait for tone start
    1D7C                     254 $8:
    1D7C 20 6B 1E      [ 6]  255         jsr     TUPDATE                                 ; housekeeping
    1D7F AD 03 03      [ 4]  256         lda     transport_control_reg_b
    1D82 10 F8         [ 4]  257         bpl     $8
    1D84 A9 FA         [ 2]  258         lda     #0xFA                                   ; 250ms
-   1D86 85 50         [ 3]  259         sta     RAM_50
+   1D86 85 50         [ 3]  259         sta     TIMER_1MS_A
    1D88                     260 $29:
    1D88 20 6B 1E      [ 6]  261         jsr     TUPDATE                                 ; housekeeping
    1D8B AD 03 03      [ 4]  262         lda     transport_control_reg_b                 ; transport CB1 rising edge?
    1D8E 10 0B         [ 4]  263         bpl     $28                                     ; if not, jump ahead
-   1D90 E6 58         [ 5]  264         inc     RAM_58                                  ; count edges
+   1D90 E6 58         [ 5]  264         inc     ZEROCROSS_CTR                           ; count edges
    1D92 AD 02 03      [ 4]  265         lda     transport_periph$ddr_reg_b
-   1D95 A5 58         [ 3]  266         lda     RAM_58
+   1D95 A5 58         [ 3]  266         lda     ZEROCROSS_CTR
    1D97 C9 60         [ 2]  267         cmp     #0x60                                   ; 96 edges?
    1D99 B0 0A         [ 4]  268         bcs     $10                                     ; exit
    1D9B                     269 $28:
-   1D9B A5 50         [ 3]  270         lda     RAM_50                                  ; 250ms?
+   1D9B A5 50         [ 3]  270         lda     TIMER_1MS_A                             ; 250ms?
    1D9D D0 E9         [ 4]  271         bne     $29
-   1D9F A5 58         [ 3]  272         lda     RAM_58
+   1D9F A5 58         [ 3]  272         lda     ZEROCROSS_CTR
    1DA1 C9 20         [ 2]  273         cmp     #0x20                                   ; 32 edges?
    1DA3 90 D3         [ 4]  274         bcc     WAITTONE                                ; no, loop
    1DA5                     275 $10:
@@ -369,10 +369,10 @@
                             281 ; Wait for 250ms
    1DA6                     282 WAITCD:
    1DA6 A9 FA         [ 2]  283         lda     #0xFA
-   1DA8 85 50         [ 3]  284         sta     RAM_50                                  ; 250 msec
+   1DA8 85 50         [ 3]  284         sta     TIMER_1MS_A                             ; 250 msec
    1DAA                     285 $11:
    1DAA 20 6B 1E      [ 6]  286         jsr     TUPDATE                                 ; housekeeping
-   1DAD A5 50         [ 3]  287         lda     RAM_50
+   1DAD A5 50         [ 3]  287         lda     TIMER_1MS_A
    1DAF D0 F9         [ 4]  288         bne     $11
                             289 
                             290 ; Wait for 160ms of consecutive zero crossings
@@ -382,13 +382,13 @@
    1DB7 6A            [ 2]  294         ror     a
    1DB8 90 F7         [ 4]  295         bcc     $12
    1DBA A9 A0         [ 2]  296         lda     #0xA0                                   ; 160 msec
-   1DBC 85 50         [ 3]  297         sta     RAM_50
+   1DBC 85 50         [ 3]  297         sta     TIMER_1MS_A
    1DBE                     298 $13:
    1DBE 20 6B 1E      [ 6]  299         jsr     TUPDATE                                 ; housekeeping
    1DC1 AD 02 03      [ 4]  300         lda     transport_periph$ddr_reg_b
    1DC4 6A            [ 2]  301         ror     a
    1DC5 90 EA         [ 4]  302         bcc     $12
-   1DC7 A5 50         [ 3]  303         lda     RAM_50
+   1DC7 A5 50         [ 3]  303         lda     TIMER_1MS_A
    1DC9 D0 F3         [ 4]  304         bne     $13
    1DCB 60            [ 6]  305         rts
                             306 ;
@@ -415,13 +415,13 @@
                             327 ;       Lost carrier - wait 100 msec for more data before giving up
    1DF0                     328 LOSTCD:
    1DF0 A9 64         [ 2]  329         lda     #0x64                                   ; 100 msec
-   1DF2 85 50         [ 3]  330         sta     RAM_50
+   1DF2 85 50         [ 3]  330         sta     TIMER_1MS_A
    1DF4                     331 $15:
    1DF4 20 6B 1E      [ 6]  332         jsr     TUPDATE
    1DF7 AD 02 03      [ 4]  333         lda     transport_periph$ddr_reg_b
    1DFA 4A            [ 2]  334         lsr     a
    1DFB B0 CF         [ 4]  335         bcs     PLAYTRK                                 ; carrier
-   1DFD A5 50         [ 3]  336         lda     RAM_50
+   1DFD A5 50         [ 3]  336         lda     TIMER_1MS_A
    1DFF D0 F3         [ 4]  337         bne     $15
    1E01 60            [ 6]  338         rts
                             339 ;
@@ -430,7 +430,7 @@
    1E02                     342 PROTOHAND:
    1E02 AD 00 03      [ 4]  343         lda     transport_periph$ddr_reg_a
    1E05 29 7F         [ 2]  344         and     #0x7F                                   ; insure data is ASCII
-   1E07 85 5C         [ 3]  345         sta     RAM_5C                                  ; store it here
+   1E07 85 5C         [ 3]  345         sta     TAPE_BYTE                               ; store it here
    1E09 29 7E         [ 2]  346         and     #0x7E                                   ; ignore bottom bit
    1E0B C9 22         [ 2]  347         cmp     #0x22                                   ; is it 0x22 or 0x23?
    1E0D F0 3A         [ 4]  348         beq     PROCCHNL                                ; if so, process as channel
@@ -438,12 +438,12 @@
    1E11 90 4F         [ 4]  350         bcc     $18                                     ; ignore it
    1E13 C9 3A         [ 2]  351         cmp     #0x3A                                   ; is it < 0x3A
    1E15 90 32         [ 4]  352         bcc     PROCCHNL                                ; process as channel (0x32 to 0x39)
-   1E17 A5 5C         [ 3]  353         lda     RAM_5C
+   1E17 A5 5C         [ 3]  353         lda     TAPE_BYTE
    1E19 C9 41         [ 2]  354         cmp     #0x41                                   ; is it < 0x41?
    1E1B 90 45         [ 4]  355         bcc     $18                                     ; ignore it
    1E1D C9 51         [ 2]  356         cmp     #0x51                                   ; is it >= 0x51?
    1E1F B0 41         [ 4]  357         bcs     $18                                     ; ignore it
-   1E21 A6 64         [ 3]  358         ldx     RAM_64                                  ; X = current board address
+   1E21 A6 64         [ 3]  358         ldx     CURR_PORT                               ; X = current board address
    1E23 38            [ 2]  359         sec                                             ; (it's 0x41 to 0x50)
    1E24 E9 41         [ 2]  360         sbc     #0x41                                   ; subtract 0x41
    1E26 C9 08         [ 2]  361         cmp     #0x08
@@ -454,30 +454,30 @@
    1E2C 29 07         [ 2]  366         and     #0x07                                   ; lookup bitmask in A
    1E2E A8            [ 2]  367         tay
    1E2F B9 63 1E      [ 5]  368         lda     MASKTBL,y
-   1E32 85 5D         [ 3]  369         sta     RAM_5D                                  ; store mask in RAM_5D
-   1E34 A5 5E         [ 3]  370         lda     RAM_5E
+   1E32 85 5D         [ 3]  369         sta     SOL_MASK                                ; store mask in SOL_MASK
+   1E34 A5 5E         [ 3]  370         lda     CURR_CHANNEL
    1E36 4A            [ 2]  371         lsr     a                                       ; get on/off in carry
    1E37 B0 09         [ 4]  372         bcs     $17                                     ; if on, jump
-   1E39 A5 5D         [ 3]  373         lda     RAM_5D
+   1E39 A5 5D         [ 3]  373         lda     SOL_MASK
    1E3B 49 FF         [ 2]  374         eor     #0xFF
    1E3D 35 00         [ 4]  375         and     RAM_start,x
    1E3F 95 00         [ 4]  376         sta     RAM_start,x                             ; turn off solenoid
    1E41 60            [ 6]  377         rts
                             378 ;
    1E42                     379 $17:
-   1E42 A5 5D         [ 3]  380         lda     RAM_5D
+   1E42 A5 5D         [ 3]  380         lda     SOL_MASK
    1E44 15 00         [ 4]  381         ora     RAM_start,x
    1E46 95 00         [ 4]  382         sta     RAM_start,x                             ; turn on solenoid
    1E48 60            [ 6]  383         rts
                             384 ;
    1E49                     385 PROCCHNL:
-   1E49 A5 5C         [ 3]  386         lda     RAM_5C                                  ; put channel byte in RAM_5E
-   1E4B 85 5E         [ 3]  387         sta     RAM_5E
+   1E49 A5 5C         [ 3]  386         lda     TAPE_BYTE                               ; put channel byte in CURR_CHANNEL
+   1E4B 85 5E         [ 3]  387         sta     CURR_CHANNEL
    1E4D 29 7E         [ 2]  388         and     #0x7E
    1E4F C9 22         [ 2]  389         cmp     #0x22
    1E51 D0 05         [ 4]  390         bne     CONVCHNL
    1E53 A9 98         [ 2]  391         lda     #0x98                                   ; process 0x22 or 0x23
-   1E55 85 64         [ 3]  392         sta     RAM_64                                  ; set this to 0x98 - board 7
+   1E55 85 64         [ 3]  392         sta     CURR_PORT                               ; set this to 0x98 - board 7
    1E57 60            [ 6]  393         rts
                             394 ;
    1E58                     395 CONVCHNL:
@@ -486,7 +486,7 @@
    1E5B 0A            [ 2]  398         asl     a
    1E5C 18            [ 2]  399         clc
    1E5D 69 80         [ 2]  400         adc     #0x80
-   1E5F 85 64         [ 3]  401         sta     RAM_64                                  ; (X-0x32) * 2 + 0x80
+   1E5F 85 64         [ 3]  401         sta     CURR_PORT                               ; (X-0x32) * 2 + 0x80
    1E61 60            [ 6]  402         rts
    1E62                     403 $18:
    1E62 60            [ 6]  404         rts
@@ -498,29 +498,29 @@
    1E67 10 20 40 80         410         .db     0x10, 0x20, 0x40, 0x80
                             411 ;
                             412 ;       Housekeeping routine
-                            413 ;       RAM_50 used on entry
+                            413 ;       TIMER_1MS_A used on entry
                             414 ;
    1E6B                     415 TUPDATE:
    1E6B AD 05 02      [ 4]  416         lda     U18_edge_detect_control_DI_pos          ; Did the PROG button get pushed or timer expire?
-   1E6E 85 5F         [ 3]  417         sta     RAM_5F                                  ; store this state in 5F
+   1E6E 85 5F         [ 3]  417         sta     TIMER_TMP                               ; store this state in TIMER_TMP
    1E70 F0 50         [ 4]  418         beq     TEXIT                                   ; No flags set, return
-   1E72 A5 5B         [ 3]  419         lda     RAM_5B                                  ; Are we already running?
+   1E72 A5 5B         [ 3]  419         lda     PROG_STATE                              ; Are we already running?
    1E74 30 0E         [ 4]  420         bmi     $19                                     ; yes, jump ahead
-   1E76 A5 5F         [ 3]  421         lda     RAM_5F                                  ; else check flags
+   1E76 A5 5F         [ 3]  421         lda     TIMER_TMP                               ; else check flags
    1E78 29 40         [ 2]  422         and     #0x40                                   ; PROG pushed?
    1E7A F0 16         [ 4]  423         beq     ADJTMR                                  ; if not, go to adjust timer
    1E7C A9 80         [ 2]  424         lda     #0x80
-   1E7E 85 5B         [ 3]  425         sta     RAM_5B                                  ; PROG Button pushed
+   1E7E 85 5B         [ 3]  425         sta     PROG_STATE                              ; PROG Button pushed
    1E80 A9 FA         [ 2]  426         lda     #0xFA
-   1E82 85 51         [ 3]  427         sta     RAM_51
+   1E82 85 51         [ 3]  427         sta     TIMER_1MS_B
    1E84                     428 $19:
-   1E84 A5 51         [ 3]  429         lda     RAM_51                                  ; for 250ms?
+   1E84 A5 51         [ 3]  429         lda     TIMER_1MS_B                             ; for 250ms?
    1E86 D0 06         [ 4]  430         bne     $20                                     ; no, exit
    1E88 A9 00         [ 2]  431         lda     #0x00
-   1E8A 85 5B         [ 3]  432         sta     RAM_5B                                  ; yes, reset PROG button state
-   1E8C E6 5A         [ 5]  433         inc     RAM_5A                                  ; and mark as running
+   1E8A 85 5B         [ 3]  432         sta     PROG_STATE                              ; yes, reset PROG button state
+   1E8C E6 5A         [ 5]  433         inc     PROG_CTR                                ; and mark as running
    1E8E                     434 $20:
-   1E8E A5 5F         [ 3]  435         lda     RAM_5F                                  ; check timer irq bit
+   1E8E A5 5F         [ 3]  435         lda     TIMER_TMP                               ; check timer irq bit
    1E90 10 30         [ 4]  436         bpl     TEXIT                                   ; if timer not expired, return
                             437 ; Adjust Timer routine
    1E92                     438 ADJTMR:
@@ -529,55 +529,55 @@
    1E97 4A            [ 2]  441         lsr     a                                       ; keep the top 5 bits
    1E98 4A            [ 2]  442         lsr     a
    1E99 4A            [ 2]  443         lsr     a
-   1E9A 85 57         [ 3]  444         sta     RAM_57                                  ; store them
+   1E9A 85 57         [ 3]  444         sta     TIMER_TMP1                              ; store them
    1E9C 90 02         [ 4]  445         bcc     $21                                     ; bcc on timer bit D2
-   1E9E E6 57         [ 5]  446         inc     RAM_57                                  ; round up?
-                            447                                                         ; now RAM_57 has the number of 8us 
+   1E9E E6 57         [ 5]  446         inc     TIMER_TMP1                              ; round up?
+                            447                                                         ; now TIMER_TMP1 has the number of 8us
                             448                                                         ;   intervals since timer expired
    1EA0                     449 $21:
    1EA0 A9 7A         [ 2]  450         lda     #0x7A                                   ; reset timer to expire every 0x7A*8 ~= 976 usec?
    1EA2 38            [ 2]  451         sec                                             ; with programming delays, this is 1 msec
-   1EA3 E5 57         [ 3]  452         sbc     RAM_57
+   1EA3 E5 57         [ 3]  452         sbc     TIMER_TMP1
    1EA5 8D 15 02      [ 4]  453         sta     U18_timer_8T_DI                         ; set timer
-   1EA8 C6 50         [ 5]  454         dec     RAM_50                                  ; decrement these timers every timer reset (1ms)
-   1EAA C6 51         [ 5]  455         dec     RAM_51
-   1EAC C6 52         [ 5]  456         dec     RAM_52
-   1EAE C6 53         [ 5]  457         dec     RAM_53
-   1EB0 D0 10         [ 4]  458         bne     TEXIT                                   ; if timer RAM_53 expires, then wrap to 100
+   1EA8 C6 50         [ 5]  454         dec     TIMER_1MS_A                             ; decrement these timers every timer reset (1ms)
+   1EAA C6 51         [ 5]  455         dec     TIMER_1MS_B
+   1EAC C6 52         [ 5]  456         dec     TIMER_1MS_C
+   1EAE C6 53         [ 5]  457         dec     TIMER_1MS_R
+   1EB0 D0 10         [ 4]  458         bne     TEXIT                                   ; if timer TIMER_1MS_R expires, then wrap to 100
    1EB2 A9 64         [ 2]  459         lda     #0x64                                   ; 100
-   1EB4 85 53         [ 3]  460         sta     RAM_53
-   1EB6 C6 54         [ 5]  461         dec     RAM_54
-   1EB8 C6 55         [ 5]  462         dec     RAM_55
-   1EBA D0 06         [ 4]  463         bne     TEXIT                                   ; if timer RAM_55 expires, then wrap to 100
+   1EB4 85 53         [ 3]  460         sta     TIMER_1MS_R
+   1EB6 C6 54         [ 5]  461         dec     TIMER_100MS_A
+   1EB8 C6 55         [ 5]  462         dec     TIMER_100MS_R
+   1EBA D0 06         [ 4]  463         bne     TEXIT                                   ; if timer TIMER_100MS_R expires, then wrap to 100
    1EBC A9 64         [ 2]  464         lda     #0x64                                   ; 100
-   1EBE 85 55         [ 3]  465         sta     RAM_55
-   1EC0 C6 56         [ 5]  466         dec     RAM_56
+   1EBE 85 55         [ 3]  465         sta     TIMER_100MS_R
+   1EC0 C6 56         [ 5]  466         dec     TIMER_10S
    1EC2                     467 TEXIT:
    1EC2 60            [ 6]  468         rts
                             469 ;
                             470 ;       Read the AGC mic level
-                            471 ;       Take the average of 8 samples, and put it into RAM_60 (range is 0 to 8)
+                            471 ;       Take the average of 8 samples, and put it into AGC_LEVEL (range is 0 to 8)
                             472 ;
    1EC3                     473 AGCMICRD:
    1EC3 A9 00         [ 2]  474         lda     #0x00
-   1EC5 85 61         [ 3]  475         sta     RAM_61                                  ; init final agc value
-   1EC7 85 62         [ 3]  476         sta     RAM_62                                  ; init agc sample counter
+   1EC5 85 61         [ 3]  475         sta     AGC_ACCUM                               ; init final agc value
+   1EC7 85 62         [ 3]  476         sta     AGC_SAMPLES                             ; init agc sample counter
    1EC9 A9 0A         [ 2]  477         lda     #0x0A
-   1ECB 85 54         [ 3]  478         sta     RAM_54                                  ; Start a 1 second timer
+   1ECB 85 54         [ 3]  478         sta     TIMER_100MS_A                           ; Start a 1 second timer
    1ECD A9 64         [ 2]  479         lda     #0x64
-   1ECF 85 53         [ 3]  480         sta     RAM_53
+   1ECF 85 53         [ 3]  480         sta     TIMER_1MS_R
    1ED1                     481 $23:
    1ED1 20 6B 1E      [ 6]  482         jsr     TUPDATE                                 ; housekeeping
-   1ED4 A5 54         [ 3]  483         lda     RAM_54
+   1ED4 A5 54         [ 3]  483         lda     TIMER_100MS_A
    1ED6 D0 F9         [ 4]  484         bne     $23                                     ; if 1 sec, do housekeeping
    1ED8 A9 0A         [ 2]  485         lda     #0x0A
-   1EDA 85 54         [ 3]  486         sta     RAM_54
+   1EDA 85 54         [ 3]  486         sta     TIMER_100MS_A
    1EDC A9 64         [ 2]  487         lda     #0x64
-   1EDE 85 53         [ 3]  488         sta     RAM_53                                  ; reset timer
-   1EE0 A5 62         [ 3]  489         lda     RAM_62                                  
+   1EDE 85 53         [ 3]  488         sta     TIMER_1MS_R                             ; reset timer
+   1EE0 A5 62         [ 3]  489         lda     AGC_SAMPLES
    1EE2 C9 08         [ 2]  490         cmp     #0x08                                   ; 8 samples?
    1EE4 F0 15         [ 4]  491         beq     $27                                     ; yes - jump to final calculation
-   1EE6 E6 62         [ 5]  492         inc     RAM_62                                  ; increment the sample counter
+   1EE6 E6 62         [ 5]  492         inc     AGC_SAMPLES                             ; increment the sample counter
    1EE8 A2 09         [ 2]  493         ldx     #0x09
    1EEA 38            [ 2]  494         sec
    1EEB AD 80 03      [ 4]  495         lda     audio_periph$ddr_reg_a                  ; read the agc mic level
@@ -587,19 +587,19 @@
    1EF0 90 FC         [ 4]  499         bcc     $24
    1EF2 18            [ 2]  500         clc
    1EF3 8A            [ 2]  501         txa                                             ; 8=high bit7, 0=no high bits
-   1EF4 65 61         [ 3]  502         adc     RAM_61                                  ; add it into RAM_61 (do this 8 times)
-   1EF6 85 61         [ 3]  503         sta     RAM_61
+   1EF4 65 61         [ 3]  502         adc     AGC_ACCUM                               ; add it into AGC_ACCUM (do this 8 times)
+   1EF6 85 61         [ 3]  503         sta     AGC_ACCUM
    1EF8 4C D1 1E      [ 3]  504         jmp     $23
                             505 ;
    1EFB                     506 $27:
-   1EFB 46 61         [ 5]  507         lsr     RAM_61                                  ; divide by 8 (average of 8 samples)
-   1EFD 46 61         [ 5]  508         lsr     RAM_61
-   1EFF 46 61         [ 5]  509         lsr     RAM_61
-   1F01 A5 61         [ 3]  510         lda     RAM_61
-   1F03 85 60         [ 3]  511         sta     RAM_60                                  ; store agc value in RAM_60
+   1EFB 46 61         [ 5]  507         lsr     AGC_ACCUM                               ; divide by 8 (average of 8 samples)
+   1EFD 46 61         [ 5]  508         lsr     AGC_ACCUM
+   1EFF 46 61         [ 5]  509         lsr     AGC_ACCUM
+   1F01 A5 61         [ 3]  510         lda     AGC_ACCUM
+   1F03 85 60         [ 3]  511         sta     AGC_LEVEL                               ; store agc value in AGC_LEVEL
    1F05 A9 00         [ 2]  512         lda     #0x00
-   1F07 85 61         [ 3]  513         sta     RAM_61                                  ; clear these 2 and return
-   1F09 85 62         [ 3]  514         sta     RAM_62
+   1F07 85 61         [ 3]  513         sta     AGC_ACCUM                               ; clear these 2 and return
+   1F09 85 62         [ 3]  514         sta     AGC_SAMPLES
    1F0B 60            [ 6]  515         rts
                             516 ;
                             517 ;        Do AGC Mic Logic
@@ -612,15 +612,15 @@
    1F13 4A            [ 2]  524         lsr     a
    1F14 4A            [ 2]  525         lsr     a
    1F15 18            [ 2]  526         clc
-   1F16 65 60         [ 3]  527         adc     RAM_60                                  ; add audio level to it
+   1F16 65 60         [ 3]  527         adc     AGC_LEVEL                               ; add audio level to it
    1F18 AA            [ 2]  528         tax
    1F19 BD 3F 1F      [ 5]  529         lda     AGCTABLE,x                              ; and get the table value
-   1F1C 85 63         [ 3]  530         sta     RAM_63                                  ; store this value in RAM_63
-   1F1E A5 52         [ 3]  531         lda     RAM_52                                  ; 10ms timer expired?
+   1F1C 85 63         [ 3]  530         sta     AGC_GAIN                                ; store this value in AGC_GAIN
+   1F1E A5 52         [ 3]  531         lda     TIMER_1MS_C                             ; 10ms timer expired?
    1F20 D0 16         [ 4]  532         bne     $26                                     ; no, just update CPU Leds
    1F22 A9 0A         [ 2]  533         lda     #0x0A
-   1F24 85 52         [ 3]  534         sta     RAM_52                                  ; restart 10ms timer
-   1F26 A5 63         [ 3]  535         lda     RAM_63                                  ; every 10ms, adjust gain by 1 if needed
+   1F24 85 52         [ 3]  534         sta     TIMER_1MS_C                             ; restart 10ms timer
+   1F26 A5 63         [ 3]  535         lda     AGC_GAIN                                ; every 10ms, adjust gain by 1 if needed
    1F28 CD 82 03      [ 4]  536         cmp     audio_periph$ddr_reg_b                  ; compare with current value
    1F2B 90 08         [ 4]  537         bcc     $25
    1F2D F0 09         [ 4]  538         beq     $26

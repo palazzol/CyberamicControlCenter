@@ -70,7 +70,7 @@ ZERORAM:
         lda     #0x64
         sta     TIMER_1MS_R                             ; 100 - init 1 msec master counter
         lda     #0x2B
-        sta     TIMER_10S                               ; ~5 minute timer?
+        sta     TIMER_10S                               ; Init a 7m10s timer (43 x 10s)
         lda     #0x10                                   ; 16
         sta     AGC_GAIN                                ; Set initial AGC gain value
         lda     #TAPEMODE_STOP
@@ -117,8 +117,8 @@ WAITPLAY:
         lda     #0x02                                   ; else
         sta     U19_PORTA                               ; turn on RESET button light
         lda     #0x00
-        sta     U18_PORTB                               ; turn on all other button lights
-        lda     TIMER_10S                               ; has the ~5 minute timer run out?
+        sta     U18_PORTB                               ; turn off all other button lights
+        lda     TIMER_10S                               ; has the 7m10s timer run out?
         bne     WAITPLAY                                ; no, keep looping
         inc     PROG_CTR                                ; yes, simulate a PROG button press
 ;   we have been started!
@@ -135,7 +135,7 @@ STARTPLAY:
         jsr     PLAYTRK                                 ; play a track!
         jsr     INITBRDS                                ; init the boards
         lda     #0x2B
-        sta     TIMER_10S                               ; set a ~5 minute timer
+        sta     TIMER_10S                               ; set a 7m10s timer
         inc     TRACK_CTR                               ; track counter
         lda     TRACK_CTR
         cmp     #0x1A                                   ; 26?
@@ -189,7 +189,7 @@ $6:
         rts
 ;
 ;       Wait for tone during Fast Forward, signaling beginning of track
-;       (64 Hz for ~.4s, or higher for proportionally less)
+;       (40 Hz for ~.4s, or higher for proportionally less)
 ;
 WAITTONE:
         lda     #0x00
@@ -336,7 +336,7 @@ MASKTBL:
 ;
 TUPDATE:
         lda     U18_edge_detect_control_DI_pos          ; Did the PROG button get pushed or timer expire?
-        sta     TIMER_TMP                               ; store this state in 5F
+        sta     TIMER_TMP                               ; store this state in TIMER_TMP
         beq     TEXIT                                   ; No flags set, return
         lda     PROG_STATE                              ; Are we already running?
         bmi     $19                                     ; yes, jump ahead
@@ -357,9 +357,9 @@ $20:
         lda     TIMER_TMP                               ; check timer irq bit
         bpl     TEXIT                                   ; if timer not expired, return
 RDTIMER:
-        lda     U18_timer                               ; ???
+        lda     U18_timer                               ; read timer (clears timer flag)
         lda     #0x01
-        sta     U18_17                                  ; ???
+        sta     U18_17                                  ; restart: 1 x 1024T = 1.024ms, irq off (no drift correction)
         dec     TIMER_1MS_A                             ; decrement these timers every timer reset (1ms)
         dec     TIMER_1MS_B
         dec     TIMER_1MS_C

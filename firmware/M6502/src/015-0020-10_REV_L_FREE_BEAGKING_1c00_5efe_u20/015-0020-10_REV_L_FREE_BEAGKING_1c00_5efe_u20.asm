@@ -3,8 +3,14 @@
 
 ;
 ;       Pizza Time Theatre
-;       Unknown Program (2)
+;       The Beagles/King Program
 ;       Version 015-0020-10_REV_L_FREE_BEAGKING
+;
+;       Runs every 5 minutes or on PROG button press / coin mech
+;       AGC mic logic included
+;       "Double seek" to find next track marker
+;       Serial protocol commands 0x41-0x50
+;       Unified TAPECMD routine
 ;
 ;       This image was recovered from the last quarter of a 2732 and a 2708
 ;
@@ -163,8 +169,8 @@ WAITPLAY:
         lda     #0x02                                   ; else
         sta     U19_PORTA                               ; turn on RESET button light
         lda     #0x00
-        sta     U18_PORTB                               ; turn on all other button lights
-        lda     TIMER_10S                               ; has the 8 minute timer run out?
+        sta     U18_PORTB                               ; turn off all other button lights
+        lda     TIMER_10S                               ; has the 5 minute timer run out?
         bne     WAITPLAY                                ; no, keep looping
         inc     PROG_CTR                                ; yes, simulate a PROG button press
 ;   we have been started!
@@ -414,7 +420,7 @@ MASKTBL:
 ;
 TUPDATE:
         lda     U18_edge_detect_control_DI_pos          ; Did the PROG button get pushed or timer expire?
-        sta     TIMER_TMP                               ; store this state in 5F
+        sta     TIMER_TMP                               ; store this state in TIMER_TMP
         beq     TEXIT                                   ; No flags set, return
         and     #0x40                                   ; PROG pushed?
         beq     $20                                     ; if not, check if timer expired
@@ -449,7 +455,7 @@ $21:
         dec     TIMER_100MS_A
         dec     TIMER_100MS_R
         bne     TEXIT                                   ; if timer TIMER_100MS_R expires, then wrap to 100
-        lda     #0x64                                   ; reset to 10 seconds?
+        lda     #0x64                                   ; 100
         sta     TIMER_100MS_R
         dec     TIMER_10S
 TEXIT:

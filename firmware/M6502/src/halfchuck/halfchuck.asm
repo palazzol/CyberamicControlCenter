@@ -12,24 +12,24 @@
 ;       This image was recovered from an unmarked 2708
 ;
 
-RAM_50  = 0x0050    ; decremented every 1ms
-RAM_51  = 0x0051    ; decremented every 1ms
-RAM_52  = 0x0052    ; decremented every 1ms
-RAM_53  = 0x0053    ; decremented every 1ms, resets to 100
-RAM_54  = 0x0054    ; decremented every 0.1s
-RAM_55  = 0x0055    ; decremented every 0.1s, resets to 100
-RAM_56  = 0x0056    ; decremented every 10s
-RAM_57  = 0x0057    ; temp timer storage
-RAM_58  = 0x0058    ; zero crossing counter
-RAM_59  = 0x0059    ; track counter
-RAM_5A  = 0x005A    ; number of PROG button presses
-RAM_5B  = 0x005B    ; 0x00=PROG was not pushed, 0x80=Prog was pushed
-RAM_5C  = 0x005C    ; storage for incoming serial byte (& 0x7F)
-RAM_5D  = 0x005D    ; bitmask for solenoids
-RAM_5E  = 0x005E    ; current channel serial byte
-RAM_5F  = 0x005F    ; temp timer storage
+TIMER_1MS_A     = 0x0050    ; decremented every 1ms
+TIMER_1MS_B     = 0x0051    ; decremented every 1ms
+TIMER_1MS_C     = 0x0052    ; decremented every 1ms
+TIMER_1MS_R     = 0x0053    ; decremented every 1ms, resets to 100
+TIMER_100MS_A   = 0x0054    ; decremented every 0.1s
+TIMER_100MS_R   = 0x0055    ; decremented every 0.1s, resets to 100
+TIMER_10S       = 0x0056    ; decremented every 10s
+TIMER_TMP1      = 0x0057    ; temp timer storage
+ZEROCROSS_CTR   = 0x0058    ; zero crossing counter
+TRACK_CTR       = 0x0059    ; track counter
+PROG_CTR        = 0x005A    ; number of PROG button presses
+PROG_STATE      = 0x005B    ; 0x00=PROG was not pushed, 0x80=Prog was pushed
+TAPE_BYTE       = 0x005C    ; storage for incoming serial byte (& 0x7F)
+SOL_MASK        = 0x005D    ; bitmask for solenoids
+CURR_CHANNEL    = 0x005E    ; current channel serial byte
+TIMER_TMP       = 0x005F    ; temp timer storage
 
-RAM_64  = 0x0064    ; current channel port address
+CURR_PORT       = 0x0064    ; current channel port address
 
         .include "../../include/ptt6502.def"
 
@@ -71,48 +71,48 @@ ZERORAM:
         sta     audio_control_reg_a                     ; CA2 High - Disable BG Audio
         sta     audio_control_reg_b                     ; CB2 high - Disable Tape Audio
         lda     #0x64
-        sta     RAM_53                                  ; 100 - init 1 msec master counter
+        sta     TIMER_1MS_R                             ; 100 - init 1 msec master counter
         lda     #0x64
-        sta     RAM_56                                  ; 100 - init a 1000 sec = 16 min counter? mistake?
+        sta     TIMER_10S                               ; likely meant TIMER_100MS_R; harmless, TIMER_10S never tested
         lda     #0xF0
         sta     audio_periph$ddr_reg_b                  ; DAC08 outputs - upper 4 bits only?
         sta     U19_PORTB                               ; turn on CPU LEDs 5-8
         lda     #TAPEMODE_STOP
         jsr     TAPECMD                                 ; STOP tape
         lda     #0x28                                   ; this will count 4 seconds
-        sta     RAM_54
+        sta     TIMER_100MS_A
         lda     #0x64                                   ; reset master timer
-        sta     RAM_53
+        sta     TIMER_1MS_R
 $1:
         jsr     TUPDATE                                 ; do not much for 4 seconds
-        lda     RAM_54
+        lda     TIMER_100MS_A
         bne     $1
 REWIND:
         lda     #TAPEMODE_REWIND
         jsr     TAPESET                                 ; REWIND tape
 $22:
         lda     #0x00
-        sta     RAM_58                                  ; counter to zero
+        sta     ZEROCROSS_CTR                           ; counter to zero
 ; Look for the long tone at the beginning of tape
 $2:
         jsr     TUPDATE                                 ; housekeeping
         lda     transport_control_reg_b                 ; loop until we see tone marking beginning of tape
         bpl     $2
         lda     #0x06
-        sta     RAM_54                                  ; set 0.6 second timer
+        sta     TIMER_100MS_A                           ; set 0.6 second timer
         lda     #0x64                                   ; 100 rising edge transitions
-        sta     RAM_53
+        sta     TIMER_1MS_R
 $3:
         jsr     TUPDATE                                 ; housekeeping
         lda     transport_control_reg_b                 ; loop until 100 transport CB1 rising edges or 0.6 secs expired
         bpl     $4                                      ; (> 83.333 Hz for 100 zero crossings)
-        inc     RAM_58                                  ; count transitions
+        inc     ZEROCROSS_CTR                           ; count transitions
         lda     transport_periph$ddr_reg_b
-        lda     RAM_58
+        lda     ZEROCROSS_CTR
         cmp     #0x64
         bcs     FINDTRK                                 ; happened 100 times, tape is at the beginning, jump ahead
 $4:
-        lda     RAM_54
+        lda     TIMER_100MS_A
         bne     $3
         jmp     $22
 ; unused instructions start
@@ -124,17 +124,17 @@ FINDTRK:
         lda     #TAPEMODE_FFWD
         jsr     TAPESET                                 ; FFWD tape
         lda     #0x19
-        sta     RAM_54                                  ; 2.5 secs
+        sta     TIMER_100MS_A                           ; 2.5 secs
         lda     #0x64
-        sta     RAM_53
+        sta     TIMER_1MS_R
 $5:
         jsr     TUPDATE                                 ; do housekeeping stuff
-        lda     RAM_54
+        lda     TIMER_100MS_A
         bne     $5
         lda     #0x00
-        sta     RAM_59
+        sta     TRACK_CTR
         jsr     WAITTONE                                ; wait for tone signaling beginning of track
-        inc     RAM_59
+        inc     TRACK_CTR
         lda     #TAPEMODE_STOP
         jsr     TAPECMD                                 ; STOP tape
         lda     #TAPEMODE_PLAY
@@ -144,15 +144,15 @@ $5:
         jsr     TAPECMD                                 ; STOP Tape
         jsr     INITBRDS                                ; init the boards
         lda     #0x00
-        sta     RAM_5A                                  ; set state to not playing
+        sta     PROG_CTR                                ; set state to not playing
 WAITPLAY:
         jsr     TUPDATE                                 ; do housekeeping stuff
-        lda     RAM_5A                                  ; wait until we are triggered
+        lda     PROG_CTR                                ; wait until we are triggered
         bne     STARTPLAY                               ; then jump
         lda     #0x02                                   ; else
         sta     U19_PORTA                               ; turn on RESET button light
         lda     #0x00
-        sta     U18_PORTB                               ; turn on all other button lights
+        sta     U18_PORTB                               ; turn off all other button lights
         jmp     WAITPLAY
 ;   we have been started!
 STARTPLAY:
@@ -164,15 +164,15 @@ STARTPLAY:
         lda     #TAPEMODE_PLAY
         jsr     TAPECMD                                 ; PLAY tape
         jsr     WAITCD                                  ; wait for carrier
-        dec     RAM_5A                                  ; no longer triggered
+        dec     PROG_CTR                                ; no longer triggered
         jsr     PLAYTRK                                 ; play a track!
         jsr     INITBRDS                                ; init the boards
         lda     #0x30
-        sta     RAM_56                                  ; set an 8 minute timer?
+        sta     TIMER_10S                               ; set an 8 minute timer (never tested - no auto-run)
         lda     #0x64
-        sta     RAM_55
-        inc     RAM_59                                  ; track counter
-        lda     RAM_59
+        sta     TIMER_100MS_R
+        inc     TRACK_CTR                               ; track counter
+        lda     TRACK_CTR
         cmp     #0x1A                                   ; 26?
         bcc     NEXTTRK
         jmp     REWIND                                  ; rewind the tape after the total number of tracks are done
@@ -182,7 +182,7 @@ NEXTTRK:
         lda     #TAPEMODE_STOP
         jsr     TAPECMD                                 ; STOP tape
         lda     #0x00
-        sta     RAM_5A                                  ; no longer triggered
+        sta     PROG_CTR                                ; no longer triggered
         jmp     WAITPLAY
 ;
 ;       Init boards, bg audio stopped, tape audio enable
@@ -221,10 +221,10 @@ NEXTBRD:
 TAPECMD:
         sta     transport_periph$ddr_reg_b              ; enable output line
         lda     #0xFF
-        sta     RAM_50
+        sta     TIMER_1MS_A
 $6:
         jsr     TUPDATE                                 ; check for PROG button push
-        lda     RAM_50
+        lda     TIMER_1MS_A
         bne     $6
         lda     #0x00
         sta     transport_periph$ddr_reg_b
@@ -237,10 +237,10 @@ $6:
 TAPESET:
         sta     transport_periph$ddr_reg_b
         lda     #0xFA
-        sta     RAM_50
+        sta     TIMER_1MS_A
 $7:
         jsr     TUPDATE
-        lda     RAM_50
+        lda     TIMER_1MS_A
         bne     $7
         rts
 ;
@@ -249,18 +249,18 @@ $7:
 ;
 WAITTONE:
         lda     #0x00
-        sta     RAM_58
+        sta     ZEROCROSS_CTR
 $8:
         lda     transport_periph$ddr_reg_b
         lda     #0x0A
-        sta     RAM_50                                  ; 10 msec
-        inc     RAM_58
-        lda     RAM_58
+        sta     TIMER_1MS_A                             ; 10 msec
+        inc     ZEROCROSS_CTR
+        lda     ZEROCROSS_CTR
         cmp     #0x21                                   ; wait for 33 rising edges, each within 10ms window
         bcs     $10                                     ; timeout - exit
 $9:
         jsr     TUPDATE                                 ; housekeeping
-        lda     RAM_50
+        lda     TIMER_1MS_A
         beq     WAITTONE                                ; 10 msec done yet? then loop
         lda     transport_control_reg_b                 ; transport CB1 rising edge?
         bpl     $9                                      ; if not, extend the looping
@@ -274,10 +274,10 @@ $10:
 ; Wait for 250ms
 WAITCD:
         lda     #0xFA
-        sta     RAM_50                                  ; 250 msec
+        sta     TIMER_1MS_A                             ; 250 msec
 $11:
         jsr     TUPDATE                                 ; housekeeping
-        lda     RAM_50
+        lda     TIMER_1MS_A
         bne     $11
 
 ; Wait for 160ms of consecutive zero crossings
@@ -287,13 +287,13 @@ $12:
         ror     a
         bcc     $12
         lda     #0xA0                                   ; 160 msec
-        sta     RAM_50
+        sta     TIMER_1MS_A
 $13:
         jsr     TUPDATE                                 ; housekeeping
         lda     transport_periph$ddr_reg_b
         ror     a
         bcc     $12
-        lda     RAM_50
+        lda     TIMER_1MS_A
         bne     $13
         rts
 ;
@@ -323,13 +323,13 @@ $14:
 ;       Lost carrier - wait 100 msec for more data before giving up
 LOSTCD:
         lda     #0x64                                   ; 100 msec
-        sta     RAM_50
+        sta     TIMER_1MS_A
 $15:
         jsr     TUPDATE
         lda     transport_periph$ddr_reg_b
         lsr     a
         bcs     PLAYTRK                                 ; carrier
-        lda     RAM_50
+        lda     TIMER_1MS_A
         bne     $15
         rts
 ;
@@ -338,7 +338,7 @@ $15:
 PROTOHAND:
         lda     transport_periph$ddr_reg_a
         and     #0x7F                                   ; insure data is ASCII
-        sta     RAM_5C                                  ; store it here
+        sta     TAPE_BYTE                               ; store it here
         and     #0x7E                                   ; ignore bottom bit
         cmp     #0x22                                   ; is it 0x22 or 0x23?
         beq     PROCCHNL                                ; if so, process as channel
@@ -346,12 +346,12 @@ PROTOHAND:
         bcc     $18                                     ; ignore it
         cmp     #0x3A                                   ; is it < 0x3A
         bcc     PROCCHNL                                ; process as channel (0x32 to 0x39)
-        lda     RAM_5C
+        lda     TAPE_BYTE
         cmp     #0x41                                   ; is it < 0x41?
         bcc     $18                                     ; ignore it
         cmp     #0x51                                   ; is it >= 0x51?
         bcs     $18                                     ; ignore it
-        ldx     RAM_64                                  ; X = current board address
+        ldx     CURR_PORT                               ; X = current board address
         sec                                             ; (it's 0x41 to 0x50)
         sbc     #0x41                                   ; subtract 0x41
         cmp     #0x08
@@ -362,30 +362,30 @@ $16:
         and     #0x07                                   ; lookup bitmask in A
         tay
         lda     MASKTBL,y
-        sta     RAM_5D                                  ; store mask in RAM_5D
-        lda     RAM_5E
+        sta     SOL_MASK                                ; store mask in SOL_MASK
+        lda     CURR_CHANNEL
         lsr     a                                       ; get on/off in carry
         bcs     $17                                     ; if on, jump
-        lda     RAM_5D
+        lda     SOL_MASK
         eor     #0xFF
         and     RAM_start,x
         sta     RAM_start,x                             ; turn off solenoid
         rts
 ;
 $17:
-        lda     RAM_5D
+        lda     SOL_MASK
         ora     RAM_start,x
         sta     RAM_start,x                             ; turn on solenoid
         rts
 ;
 PROCCHNL:
-        lda     RAM_5C                                  ; put channel byte in RAM_5E
-        sta     RAM_5E
+        lda     TAPE_BYTE                               ; put channel byte in CURR_CHANNEL
+        sta     CURR_CHANNEL
         and     #0x7E
         cmp     #0x22
         bne     CONVCHNL
         lda     #0x98                                   ; process 0x22 or 0x23
-        sta     RAM_64                                  ; set this to 0x98 - board 7
+        sta     CURR_PORT                               ; set this to 0x98 - board 7
         rts
 ;
 CONVCHNL:
@@ -394,7 +394,7 @@ CONVCHNL:
         asl     a                               
         clc
         adc     #0x80
-        sta     RAM_64                                  ; (X-0x32) * 2 + 0x80
+        sta     CURR_PORT                               ; (X-0x32) * 2 + 0x80
         rts
 $18:
         rts
@@ -406,29 +406,29 @@ MASKTBL:
         .db      0x10, 0x20, 0x40, 0x80
 ;
 ;       Housekeeping routine
-;       RAM_50 used on entry
+;       TIMER_1MS_A used on entry
 ;
 TUPDATE:
         lda     U18_edge_detect_control_DI_pos          ; Did the PROG button get pushed or timer expire?
-        sta     RAM_5F                                  ; store this state in 5F
+        sta     TIMER_TMP                               ; store this state in TIMER_TMP
         beq     TEXIT                                   ; No flags set, return
-        lda     RAM_5B                                  ; Are we already running?
+        lda     PROG_STATE                              ; Are we already running?
         bmi     $19                                     ; yes, jump ahead
-        lda     RAM_5F                                  ; else check flags
+        lda     TIMER_TMP                               ; else check flags
         and     #0x40                                   ; PROG pushed?
         beq     ADJTMR                                  ; if not, go to adjust timer
         lda     #0x80
-        sta     RAM_5B                                  ; PROG Button pushed
+        sta     PROG_STATE                              ; PROG Button pushed
         lda     #0xFA
-        sta     RAM_51
+        sta     TIMER_1MS_B
 $19:
-        lda     RAM_51                                  ; for 250ms?
+        lda     TIMER_1MS_B                             ; for 250ms?
         bne     $20                                     ; no, exit
         lda     #0x00
-        sta     RAM_5B                                  ; yes, reset PROG button state
-        inc     RAM_5A                                  ; and mark as running
+        sta     PROG_STATE                              ; yes, reset PROG button state
+        inc     PROG_CTR                                ; and mark as running
 $20:
-        lda     RAM_5F                                  ; check timer irq bit
+        lda     TIMER_TMP                               ; check timer irq bit
         bpl     TEXIT                                   ; if timer not expired, return
 ; Adjust Timer routine
 ADJTMR:
@@ -437,29 +437,29 @@ ADJTMR:
         lsr     a                                       ; keep the top 5 bits
         lsr     a
         lsr     a
-        sta     RAM_57                                  ; store them
+        sta     TIMER_TMP1                              ; store them
         bcc     $21                                     ; bcc on timer bit D2
-        inc     RAM_57                                  ; round up?
-                                                        ; now RAM_57 has the number of 8us 
+        inc     TIMER_TMP1                              ; round up?
+                                                        ; now TIMER_TMP1 has the number of 8us
                                                         ;   intervals since timer expired
 $21:
         lda     #0x7A                                   ; reset timer to expire every 0x7A*8 ~= 976 usec?
         sec                                             ; with programming delays, this is 1 msec
-        sbc     RAM_57
+        sbc     TIMER_TMP1
         sta     U18_timer_8T_DI                         ; set timer
-        dec     RAM_50                                  ; decrement these timers every timer reset (1ms)
-        dec     RAM_51
-        dec     RAM_52
-        dec     RAM_53
-        bne     TEXIT                                   ; if timer RAM_53 expires, then wrap to 100
+        dec     TIMER_1MS_A                             ; decrement these timers every timer reset (1ms)
+        dec     TIMER_1MS_B
+        dec     TIMER_1MS_C
+        dec     TIMER_1MS_R
+        bne     TEXIT                                   ; if timer TIMER_1MS_R expires, then wrap to 100
         lda     #0x64                                   ; 100
-        sta     RAM_53
-        dec     RAM_54
-        dec     RAM_55                                  
-        bne     TEXIT                                   ; if timer RAM_55 expires, then wrap to 100
+        sta     TIMER_1MS_R
+        dec     TIMER_100MS_A
+        dec     TIMER_100MS_R
+        bne     TEXIT                                   ; if timer TIMER_100MS_R expires, then wrap to 100
         lda     #0x64                                   ; 100
-        sta     RAM_55
-        dec     RAM_56
+        sta     TIMER_100MS_R
+        dec     TIMER_10S
 TEXIT:
         rts
 ;

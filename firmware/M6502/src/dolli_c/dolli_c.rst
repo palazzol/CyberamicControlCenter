@@ -70,9 +70,9 @@
                      009C    38 board_8_periph$ddr_reg_a        = 0x009C
                      009E    39 board_8_periph$ddr_reg_b        = 0x009E
                              40 
-                             41 ; UART / Board Select 11
-                     0101    42 UART_01                         = 0x0101
-                     0102    43 UART_02                         = 0x0102
+                             41 ; UART / Board Select 11 - 6850?
+                     0101    42 UART_01                         = 0x0101    ; 6850 Data Register (read RX / write TX)
+                     0102    43 UART_02                         = 0x0102    ; 6850 Control (write) / Status (read) Register
                              44 
                              45 ; 1st 6532 on CPU board
                      0200    46 U18_PORTA                       = 0x0200
@@ -83,9 +83,9 @@
                      0205    51 U18_edge_detect_control_DI_pos  = 0x0205
                      0206    52 U18_06                          = 0x0206    
                      0215    53 U18_timer_8T_DI                 = 0x0215
-                     0217    54 U18_17                          = 0x0217
+                     0217    54 U18_17                          = 0x0217    ; timer div by 1024, disable interrupt
                      021C    55 U18_1C                          = 0x021C    ; timer div by 1, enable interrupt
-                     021D    56 U18_1D                          = 0x021D    ; timer div by 1, disable interrupt
+                     021D    56 U18_1D                          = 0x021D    ; timer div by 8, enable interrupt
                              57 
                              58 ; 2nd 6532 on CPU board
                      0280    59 U19_PORTA                       = 0x0280
@@ -158,7 +158,7 @@
    1C4D A9 64         [ 2]   70         lda     #0x64
    1C4F 85 53         [ 3]   71         sta     TIMER_1MS_R                             ; 100 - init 1 msec master counter
    1C51 A9 2B         [ 2]   72         lda     #0x2B
-   1C53 85 57         [ 3]   73         sta     TIMER_10S                               ; ~5 minute timer?
+   1C53 85 57         [ 3]   73         sta     TIMER_10S                               ; Init a 7m10s timer (43 x 10s)
    1C55 A9 10         [ 2]   74         lda     #0x10                                   ; 16
    1C57 85 63         [ 3]   75         sta     AGC_GAIN                                ; Set initial AGC gain value
    1C59 A9 10         [ 2]   76         lda     #TAPEMODE_STOP
@@ -205,8 +205,8 @@
    1CAF A9 02         [ 2]  117         lda     #0x02                                   ; else
    1CB1 8D 80 02      [ 4]  118         sta     U19_PORTA                               ; turn on RESET button light
    1CB4 A9 00         [ 2]  119         lda     #0x00
-   1CB6 8D 02 02      [ 4]  120         sta     U18_PORTB                               ; turn on all other button lights
-   1CB9 A5 57         [ 3]  121         lda     TIMER_10S                               ; has the ~5 minute timer run out?
+   1CB6 8D 02 02      [ 4]  120         sta     U18_PORTB                               ; turn off all other button lights
+   1CB9 A5 57         [ 3]  121         lda     TIMER_10S                               ; has the 7m10s timer run out?
    1CBB D0 E8         [ 4]  122         bne     WAITPLAY                                ; no, keep looping
    1CBD E6 5A         [ 5]  123         inc     PROG_CTR                                ; yes, simulate a PROG button press
                             124 ;   we have been started!
@@ -223,7 +223,7 @@
    1CD6 20 87 1D      [ 6]  135         jsr     PLAYTRK                                 ; play a track!
    1CD9 20 F9 1C      [ 6]  136         jsr     INITBRDS                                ; init the boards
    1CDC A9 2B         [ 2]  137         lda     #0x2B
-   1CDE 85 57         [ 3]  138         sta     TIMER_10S                               ; set a ~5 minute timer
+   1CDE 85 57         [ 3]  138         sta     TIMER_10S                               ; set a 7m10s timer
    1CE0 E6 59         [ 5]  139         inc     TRACK_CTR                               ; track counter
    1CE2 A5 59         [ 3]  140         lda     TRACK_CTR
    1CE4 C9 1A         [ 2]  141         cmp     #0x1A                                   ; 26?
@@ -277,7 +277,7 @@
    1D32 60            [ 6]  189         rts
                             190 ;
                             191 ;       Wait for tone during Fast Forward, signaling beginning of track
-                            192 ;       (64 Hz for ~.4s, or higher for proportionally less)
+                            192 ;       (40 Hz for ~.4s, or higher for proportionally less)
                             193 ;
    1D33                     194 WAITTONE:
    1D33 A9 00         [ 2]  195         lda     #0x00
@@ -424,7 +424,7 @@
                             336 ;
    1E13                     337 TUPDATE:
    1E13 AD 05 02      [ 4]  338         lda     U18_edge_detect_control_DI_pos          ; Did the PROG button get pushed or timer expire?
-   1E16 85 5F         [ 3]  339         sta     TIMER_TMP                               ; store this state in 5F
+   1E16 85 5F         [ 3]  339         sta     TIMER_TMP                               ; store this state in TIMER_TMP
    1E18 F0 44         [ 4]  340         beq     TEXIT                                   ; No flags set, return
    1E1A A5 5B         [ 3]  341         lda     PROG_STATE                              ; Are we already running?
    1E1C 30 0E         [ 4]  342         bmi     $19                                     ; yes, jump ahead
@@ -445,9 +445,9 @@
    1E36 A5 5F         [ 3]  357         lda     TIMER_TMP                               ; check timer irq bit
    1E38 10 24         [ 4]  358         bpl     TEXIT                                   ; if timer not expired, return
    1E3A                     359 RDTIMER:
-   1E3A AD 04 02      [ 4]  360         lda     U18_timer                               ; ???
+   1E3A AD 04 02      [ 4]  360         lda     U18_timer                               ; read timer (clears timer flag)
    1E3D A9 01         [ 2]  361         lda     #0x01
-   1E3F 8D 17 02      [ 4]  362         sta     U18_17                                  ; ???
+   1E3F 8D 17 02      [ 4]  362         sta     U18_17                                  ; restart: 1 x 1024T = 1.024ms, irq off (no drift correction)
    1E42 C6 50         [ 5]  363         dec     TIMER_1MS_A                             ; decrement these timers every timer reset (1ms)
    1E44 C6 51         [ 5]  364         dec     TIMER_1MS_B
    1E46 C6 52         [ 5]  365         dec     TIMER_1MS_C

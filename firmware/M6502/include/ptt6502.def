@@ -39,8 +39,8 @@ board_8_periph$ddr_reg_a        = 0x009C
 board_8_periph$ddr_reg_b        = 0x009E
 
 ; UART / Board Select 11 - 6850?
-UART_01                         = 0x0101    ; 6850 Control Register
-UART_02                         = 0x0102    ; 6850 Data Register
+UART_01                         = 0x0101    ; 6850 Data Register (read RX / write TX)
+UART_02                         = 0x0102    ; 6850 Control (write) / Status (read) Register
 
 ; 1st 6532 on CPU board
 U18_PORTA                       = 0x0200
@@ -51,9 +51,9 @@ U18_timer                       = 0x0204
 U18_edge_detect_control_DI_pos  = 0x0205
 U18_06                          = 0x0206    
 U18_timer_8T_DI                 = 0x0215
-U18_17                          = 0x0217
+U18_17                          = 0x0217    ; timer div by 1024, disable interrupt
 U18_1C                          = 0x021C    ; timer div by 1, enable interrupt
-U18_1D                          = 0x021D    ; timer div by 1, disable interrupt
+U18_1D                          = 0x021D    ; timer div by 8, enable interrupt
 
 ; 2nd 6532 on CPU board
 U19_PORTA                       = 0x0280

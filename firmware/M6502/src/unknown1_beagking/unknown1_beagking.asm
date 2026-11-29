@@ -81,7 +81,7 @@ ZERORAM:
         lda     #0x64
         sta     TIMER_1MS_R                             ; 100 - init 1 msec master counter
         lda     #0x1E
-        sta     TIMER_10S                               ; Init a 5 minute timer
+        sta     TIMER_10S                               ; Init a 5 minute timer (unused - auto-run patched out)
         lda     #0x64
         sta     TIMER_100MS_R                           ; 100 - init 0.1 sec master counter
         lda     #0x10                                   ; 16
@@ -164,11 +164,11 @@ RETP1:
         lda     #0x02                                   ; else
         sta     U19_PORTA                               ; turn on RESET button light
         lda     #0x00
-        sta     U18_PORTB                               ; turn on all other button lights
+        sta     U18_PORTB                               ; turn off all other button lights
         jmp     WAITPLAY                                ; keep looping
 ;
-        nop
-        nop
+        nop                                             ; looks like patched out 5 minute timer code
+        nop                                             ; would go here!
         nop
 ;   we have been started!
 STARTPLAY:
@@ -184,7 +184,7 @@ STARTPLAY:
         jsr     PLAYTRK                                 ; play a track!
         jsr     INITBRDS                                ; init the boards
         lda     #0x1E
-        sta     TIMER_10S                               ; set a 5 min timer
+        sta     TIMER_10S                               ; set a 5 min timer (unused - auto-run patched out)
         lda     #0x64
         sta     TIMER_100MS_R
         inc     TRACK_CTR                               ; track counter
@@ -420,7 +420,7 @@ MASKTBL:
 ;
 TUPDATE:
         lda     U18_edge_detect_control_DI_pos          ; Did the PROG button get pushed or timer expire?
-        sta     TIMER_TMP                               ; store this state in 5F
+        sta     TIMER_TMP                               ; store this state in TIMER_TMP
         beq     TEXIT                                   ; No flags set, return
         lda     PROG_STATE                              ; Are we already running?
         bmi     $19                                     ; yes, jump ahead

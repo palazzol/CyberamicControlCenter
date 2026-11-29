@@ -1,6 +1,24 @@
 
         .area   region1 (ABS)
 
+;
+;       Pizza Time Theatre
+;       The Beagles/King Program - Sync version
+;       Version No-start King sync random (7edc)
+;
+;       IRQ-driven 1ms timer (6532 U18)
+;       Started only by "S1" received on the 6850 UART (no PROG button, no auto-run)
+;       Sends "M2" while waiting, "M1" while playing
+;       "S2" / "S3" turn all lights on / off
+;       AGC mic logic included
+;       "Double seek" to find next track marker
+;       King animation table (KUPDATE) runs while idle
+;       Serial protocol commands 0x41-0x4E
+;       Unified TAPECMD routine
+;
+;       No 6850 Master Reset at startup (added in 017-0150-01)
+;
+
 TIMER_1MS_A     = 0x0050    ; 1ms timer
 TIMER_1MS_B     = 0x0051    ; 1ms timer
 TIMER_1MS_C     = 0x0052    ; 1ms timer
@@ -84,13 +102,13 @@ $56:
 ;
 RESET:
         cld                                             ; No decimal mode
-        sei                                             ; Interrupts are not used
+        sei                                             ; Disable interrupts during init
         ldx     #0xF0                                   ; Stack is at 0x01F0
         txs
         lda     #0x00                                   ; Clear RAM
         ldx     #0x10                                   ; from 0x0010 to 0x007F
 ZERORAM:
-        sta     0x00,x
+        sta     RAM_start,x
         inx
         cpx     #0x80
         bne     ZERORAM
@@ -102,8 +120,8 @@ ZERORAM:
         sta     audio_control_reg_b                     ; Clear audio control B
         sta     U18_edge_detect_control_DI_pos          ; Detect PROG button release
         sta     transport_control_reg_b                 ; Clear transport control B, select DDRB
-        sta     U18_06                                  ; ???
-        sta     U19_06                                  ; ???
+        sta     U18_06                                  ; Enable PROG falling edge irq
+        sta     U19_06                                  ; Enable AGC8 falling edge irq
         sta     U18_DDRA                                ; Buttons are inputs
         lda     #0x02
         sta     U19_DDRA                                ; AGC and MIKESW are inputs, RESET Light output
@@ -120,17 +138,20 @@ ZERORAM:
         sta     audio_control_reg_a                     ; CA2 High - Disable BG Audio
         sta     audio_control_reg_b                     ; CB2 high - Disable Tape Audio
         cli
-        sta     U18_1C
+        sta     U18_1C                                  ; start 6532 timer (0x3C x 1us, irq on); IRQ then reloads for 1ms
         lda     #0x64
         sta     TIMER_1MS_R                             ; 100 - init 1 msec master counter
         lda     #0x18
-        sta     TIMER_10S                               ; Init a 4 minute timer
+        sta     TIMER_10S                               ; Init a 4 minute timer (never tested - no auto-run)
         lda     #0x64
         sta     TIMER_100MS_R                           ; 100 - init 0.1 sec master counter
         lda     #0x0A                                   ; 10
         sta     AGC_GAIN                                ; Set initial AGC gain value
         lda     #0x09
-        sta     UART_02                                 ; ???
+        sta     UART_02                                 ; 000 010 01
+                                                        ;  |   |   |__ div by 16
+                                                        ;  |   |______ 7E1
+                                                        ;  |__________ all interrupts disabled
         lda     #TAPEMODE_STOP
         jsr     TAPECMD                                 ; STOP tape
         lda     #0x28                                   ; this will count 4 seconds
@@ -147,7 +168,7 @@ REWIND:
         lda     #0x00
         sta     KTABLE_OFFS
         sta     KTABLE_SEL
-        lda     #0x30
+        lda     #0x30                                   ; unused - overwritten by next instruction
         lda     #TAPEMODE_REWIND
         jsr     TAPECMD                                 ; REWIND tape
 $22:
@@ -211,14 +232,14 @@ WAITPLAY:
         sta     UART_ADDR+1                             ; set UTABLE address
         jsr     AGCUPD
         jsr     KUPDATE
-        jsr     UARTPROC
+        jsr     UARTPROC                                ; send status bytes to UART
         lda     UART_02
-        and     #0x05
+        and     #0x05                                   ; status: bit 0 = RDRF (rcv data), bit 2 = DCD
         beq     $46
         lda     UART_RBYTE
         bne     $45
         lda     UART_01
-        cmp     #'S                                     ; 'S' - start command?
+        cmp     #'S                                     ; 'S' - 1st byte of a command?
         bne     $46
         inc     UART_RBYTE
         jmp     $46
@@ -226,15 +247,15 @@ $45:
         lda     #0x00
         sta     UART_RBYTE
         lda     UART_01
-        cmp     #'1                                     ; '1' - 2nd byte startplay command?
+        cmp     #'1                                     ; '1' - "S1" = start playing
         beq     STARTPLAY
-        cmp     #'2                                     ; '2' - 2nd byte lights command?
+        cmp     #'2                                     ; '2' - "S2" = all lights on
         beq     $47
-        cmp     #'3                                     ; '3' - 2nd byte lights command?
+        cmp     #'3                                     ; '3' - "S3" = all lights off
         beq     $48
 $46:
         jmp     WAITPLAY
-        jmp     REWIND
+        jmp     REWIND                                  ; unreachable
 ; lights to all ones
 $47:
         lda     #0xFF
@@ -267,7 +288,7 @@ STARTPLAY:
         lda     #0x00
         sta     U19_PORTA                               ; turn off RESET button light
         lda     #0xA0
-        sta     U18_PORTB                               ; turn off some lights - TBD
+        sta     U18_PORTB                               ; PROG and NEXT lights on, others off
         lda     #TAPEMODE_PLAY
         jsr     TAPECMD                                 ; PLAY tape
         jsr     WAITCD                                  ; wait for carrier
@@ -364,7 +385,7 @@ $9:
         beq     WAITTONE                                ; 10 msec done yet? then loop
         lda     transport_control_reg_b                 ; transport CB1 rising edge?
         bpl     $9                                      ; if not, extend the looping
-        jmp     $8      
+        jmp     $8                                      ; else loop but keep timeout going
 
 $10:
         rts
@@ -419,7 +440,7 @@ $14:
         lda     transport_periph$ddr_reg_b
         lsr     a
         bcc     LOSTCD                                  ; b0=0, no carrier, exit
-        jsr     UARTPROC                                ; ??? Unknown UART routine
+        jsr     UARTPROC                                ; send status bytes to UART
         jsr     AGCUPD
         lda     transport_control_reg_a                 ; Did we get a byte?
         bpl     $14                                     ; No, loop
@@ -433,18 +454,18 @@ LOSTCD:
 $15:
         lda     transport_periph$ddr_reg_b
         lsr
-        bcs     PLAYTRK
+        bcs     PLAYTRK                                 ; carrier
         lda     TIMER_1MS_A
         bne     $15
         rts
 ;
-;   TBD - Unknown UART routine
-;   Send first or second byte from the UART table to UART_01
+;   Send UART status: each call sends the next byte of the 2-byte
+;   table at UART_ADDR ("M1" or "M2") if the 6850 transmitter is empty
 ;
 UARTPROC:
-        lda     UART_02                                 ; check UART_02.bit2 == 0
-        and     #0x02                                   
-        beq     $42                                     ; if so, return
+        lda     UART_02                                 ; read 6850 status
+        and     #0x02                                   ; status bit 1 = TDRE (transmit data register empty)
+        beq     $42                                     ; not empty, return
         lda     UART_SBYTE                              ; else, check byte number
         bne     $40
         ldy     #0x00

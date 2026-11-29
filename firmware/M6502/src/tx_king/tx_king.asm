@@ -1,5 +1,20 @@
 
         .area   region1 (ABS)
+;
+;       Pizza Time Theatre
+;       The Beagles/King Program
+;       Version tx_king
+;
+;       Runs every 4 minutes or on PROG button press / coin mech
+;       AGC mic logic included
+;       "Double seek" to find next track marker
+;       King animation table (KUPDATE) runs while idle
+;       Bug Fixes:
+;           Don't queue PROG button presses
+;           Make sure serial command mode is reset between tracks
+;       Serial protocol commands 0x41-0x4E
+;       Unified TAPECMD routine
+;
 
 TIMER_1MS_A     = 0x0050    ; decremented every 1ms
 TIMER_1MS_B     = 0x0051    ; decremented every 1ms
@@ -95,7 +110,7 @@ REWIND:
         lda     #0x00
         sta     KTABLE_OFFS                             ; init KTABLE
         sta     KTABLE_SEL
-        lda     #0x30
+        lda     #0x30                                   ; unused - overwritten by next instruction
         lda     #TAPEMODE_REWIND
         jsr     TAPECMD                                 ; REWIND tape
 $22:
@@ -105,7 +120,7 @@ $22:
 $2:
         lda     transport_periph$ddr_reg_b
         lda     #0x0A
-        sta     TIMER_1MS_A                             ; set 10ms second timer
+        sta     TIMER_1MS_A                             ; set a 10ms timer
         inc     ZEROCROSS_CTR
         lda     ZEROCROSS_CTR
         cmp     #0x64
@@ -165,8 +180,8 @@ WAITPLAY:
         lda     #0x02                                   ; else
         sta     U19_PORTA                               ; turn on RESET button light
         lda     #0x00
-        sta     U18_PORTB                               ; turn on all other button lights
-        lda     TIMER_10S                               ; has the 8 minute timer run out?
+        sta     U18_PORTB                               ; turn off all other button lights
+        lda     TIMER_10S                               ; has the 4 minute timer run out?
         bne     WAITPLAY                                ; no, keep looping
         inc     PROG_CTR                                ; yes, simulate a PROG button press
 ;   we have been started!
@@ -231,10 +246,9 @@ NEXTBRD:
         inx
         cpx     #0x20                                   ; do for boards 1-8
         bcc     NEXTBRD
-
-        lda     #0x00
-        sta     CURR_CHANNEL
-        sta     CURR_PORT
+        lda     #0x00                                   ; bug fix!
+        sta     CURR_CHANNEL                            ; reset current channel serial byte
+        sta     CURR_PORT                               ; reset current channel port address
         rts
 ;
 ;       Send Transport command for 0.250 sec
@@ -431,30 +445,30 @@ MASKTBL:
 ;
 TUPDATE:
         lda     U18_edge_detect_control_DI_pos          ; Did the PROG button get pushed or timer expire?
-        sta     TIMER_TMP                               ; store this state in 5F
+        sta     TIMER_TMP                               ; store this state in TIMER_TMP
         beq     TEXIT                                   ; No flags set, return
-        lda     PROG_STATE
-        bmi     $20_A                                   ; TBD - ???
-        lda     TIMER_TMP
-        and     #0x40
-        beq     $20_B
+        lda     PROG_STATE                              ; Are we already running?
+        bmi     $19                                     ; yes, jump ahead
+        lda     TIMER_TMP                               ; else check flags
+        and     #0x40                                   ; PROG pushed?
+        beq     ADJTMR                                  ; if not, go to adjust timer
         lda     #0x80
-        sta     PROG_STATE
+        sta     PROG_STATE                              ; PROG Button pushed
         lda     #0xFA
         sta     TIMER_1MS_B
-$20_A:
-        lda     TIMER_1MS_B
-        bne     $20
+$19:
+        lda     TIMER_1MS_B                             ; for 250ms?
+        bne     $20                                     ; no, exit
         lda     #0x00
-        sta     PROG_STATE
-        lda     PROG_CTR
-        bne     $20
-        inc     PROG_CTR
+        sta     PROG_STATE                              ; yes, reset PROG button state
+        lda     PROG_CTR                                ; already triggered?
+        bne     $20                                     ; yes, don't queue another press
+        inc     PROG_CTR                                ; and mark as running
 $20:
         lda     TIMER_TMP                               ; check timer irq bit
         bpl     TEXIT                                   ; if timer not expired, return
 ; Adjust Timer routine
-$20_B:
+ADJTMR:
         lda     U18_timer                               ; read timer in U18
         eor     #0xFF                                   ; flip the bits
         lsr     a                                       ; keep the top 5 bits
@@ -480,12 +494,12 @@ $21:
         dec     TIMER_100MS_A
         dec     TIMER_100MS_R25
         bne     $21_A
-        lda     #0xFA                                   ; reset to 2.5 seconds?
+        lda     #0xFA                                   ; 250 - wraps every 25 seconds
         sta     TIMER_100MS_R25
 $21_A:
         dec     TIMER_100MS_R
         bne     TEXIT                                   ; if timer TIMER_100MS_R expires, then wrap to 100
-        lda     #0x64                                   ; reset to 10 seconds?
+        lda     #0x64                                   ; 100
         sta     TIMER_100MS_R
         dec     TIMER_10S
 TEXIT:
