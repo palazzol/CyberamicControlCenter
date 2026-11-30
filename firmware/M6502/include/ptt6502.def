@@ -29,14 +29,19 @@ board_5_periph$ddr_reg_b        = 0x0092
 
 ; Board Select 6
 board_6_periph$ddr_reg_a        = 0x0094
+board_6_periph$ddr_reg_b        = 0x0096
 
 ; Board Select 7
 board_7_periph$ddr_reg_a        = 0x0098
+board_7_control_reg_a           = 0x0099
 board_7_periph$ddr_reg_b        = 0x009A
+board_7_control_reg_b           = 0x009B
 
 ; Board Select 8
 board_8_periph$ddr_reg_a        = 0x009C
+board_8_control_reg_a           = 0x009D
 board_8_periph$ddr_reg_b        = 0x009E
+board_8_control_reg_b           = 0x009F
 
 ; UART / Board Select 11 - 6850?
 UART_01                         = 0x0101    ; 6850 Data Register (read RX / write TX)

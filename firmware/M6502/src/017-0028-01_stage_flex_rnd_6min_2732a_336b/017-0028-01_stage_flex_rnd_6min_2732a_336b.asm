@@ -1,1883 +1,2206 @@
-
         .area   region1 (ABS)
+
+;
+;       Pizza Time Theatre
+;       Main Stage Program
+;       Version 017-0028-01 "stage flex rnd 6min" (336b)
+;
+;       IRQ-driven 1ms timer (6532 U18)
+;       Same program as the 03bb sync test version, without the satellite (UART) code
+;       Tape directory on track 1: "$A(" + track count + track types "DRBCSIR)"
+;         (if no directory is found, a fixed track layout is used)
+;       PROG arms the stage; NEXT / SKIP / DIAG / CHEER / B'DAY / INTRO / SPEC select
+;       6 minute auto-run (next 'R' show) while the PROG light is on
+;       Idle animations on boards 1-5 (AUPDATE tables)
+;       AGC mic logic (measured in the background while idle)
+;       Serial protocol: channel bytes 0x22-0x3F, command letters 0x40-0x7F
+;
+; UART / satellite stage
+UART_CNT        = 0x0030    ; UARTSEND repeat counter
+SAT_TURN        = 0x0031    ; 0 = satellite plays next, else main stage
+UART_RESULT     = 0x0032    ; UARTRECV result: 0 none, 1 "M1", 2 "M2"
+UART_RBYTE      = 0x0033    ; UART routine recv byte (0 or 1)
+; Animation table pointers (2 bytes each)
+APTR_B2         = 0x0034    ; board 2 animation table pointer
+APTR_B5         = 0x0036    ; board 5 animation table pointer
+APTR_B1         = 0x0038    ; board 1 animation table pointer
+APTR_B4         = 0x003A    ; board 4 animation table pointer
+APTR_B3         = 0x003C    ; board 3 animation table pointer
+; Animation timers (0.1s, decremented by IRQ)
+ATIMER_B1       = 0x003E    ; board 1 animation timer
+ATIMER_B2       = 0x003F    ; board 2 animation timer
+ATIMER_B5       = 0x0040    ; board 5 animation timer
+ATIMER_B4       = 0x0041    ; board 4 animation timer
+ATIMER_B3       = 0x0042    ; board 3 animation timer
+; Tape directory
+DIRIDX_R        = 0x0044    ; last directory index used, 'R' shows
+DIRIDX_B        = 0x0045    ; last directory index used, 'B' (B'DAY)
+DIRIDX_C        = 0x0046    ; last directory index used, 'C' (CHEER)
+DIRIDX_S        = 0x0047    ; last directory index used, 'S' (SPEC)
+DIRIDX_I        = 0x0048    ; last directory index used, 'I' (INTRO)
+DIR_STATE       = 0x0049    ; 0x00 ok, 0x80 one error, 0xFF failed, 0x0F none
+DIR_TYPE        = 0x004A    ; track type to search for
+; IRQ timers
+TIMER_1MS_A     = 0x004B    ; 1ms timer
+TIMER_1MS_B     = 0x004C    ; 1ms timer
+TIMER_1MS_C     = 0x004D    ; 1ms timer
+TIMER_1MS_R     = 0x004E    ; 1ms timer, autoload to 100
+TIMER_100MS_A   = 0x004F    ; 0.1s timer
+TIMER_100MS_B   = 0x0050    ; 0.1s timer
+TIMER_100MS_C   = 0x0051    ; 0.1s timer
+TIMER_100MS_R   = 0x0052    ; 0.1s timer, autoload to 100
+TIMER_10S       = 0x0053    ; 10s timer
+TRACK_CTR       = 0x0055    ; track counter (current tape position)
+SEEK_TRK        = 0x0056    ; track to seek to / play
+SEQ_TRK         = 0x0057    ; next show track (no directory)
+BDAY_CTR        = 0x0058    ; B'DAY track rotation 0-2 (no directory)
+ZEROCROSS_CTR   = 0x0059    ; zero crossing counter
+BTN_STATE       = 0x005A    ; button debounce state (0x80/0x40/0x20/0)
+BTN_NEW         = 0x005B    ; buttons pushed (active high)
+LAMP_SAVE       = 0x005C    ; button lights when a special was selected
+LAMP_BLINK      = 0x005D    ; special button light(s) to blink
+AGC_LEVEL       = 0x005E    ; agc mic level
+AGC_LAST        = 0x005F    ; previous agc mic level
+AGC_SAMPLES     = 0x0060    ; agc mic sample counter
+AGC_ACCUM       = 0x0061    ; agc mic level accumulator
+AGC_GAIN        = 0x0062    ; agc calculated gain value
+AGC_STATE       = 0x0063    ; agc measurement: 0 start, 0x7F busy, 0xFF done
+CURR_CHANNEL    = 0x0064    ; current channel byte (0x22-0x3F)
+TAPE_BYTE       = 0x0065    ; storage for incoming serial byte (& 0x7F)
+CURR_PORT       = 0x0066    ; current channel port address (2 bytes)
+SOL_MASK        = 0x0068    ; bitmask for solenoids
+BLINK_5B        = 0x0069    ; board 5B shadow, bits 1-5 flash
+PULSE_6A        = 0x006A    ; board 6A shadow, bit 2 pulsed
+CUE_STATE       = 0x006B    ; 0 not cued, 3 cueing, 2 cue timeout, 0x80 cued
+CHNL_VEC        = 0x006C    ; channel handler address (2 bytes)
+DIR_TABLE       = 0x0070    ; [0] = track count, [n] = type of track n
 
         .include "../../include/ptt6502.def"
 
         .org    0x1000
 
-L1000:
+;
+;       IRQ handler
+;
+IRQ:
         pha
-        lda     U18_edge_detect_control_DI_pos
-        lda     U19_edge_detect_control_DI_pos
-        lda     #0x7D
-        sta     U18_1D
-        lda     0x4B
+        lda     U18_edge_detect_control_DI_pos          ; clear PA7 flag
+        lda     U19_edge_detect_control_DI_pos          ; clear PA7 flag
+        lda     #0x7D                                   ; expire every 125*8=1000us=1ms
+        sta     U18_1D                                  ; div by 8, enable interrupt
+        lda     TIMER_1MS_A                             ; decrement the 1ms timers (stop at 0)
         beq     L1012
-        dec     0x4B
-
-
+        dec     TIMER_1MS_A
 L1012:
-        lda     0x4C
+        lda     TIMER_1MS_B
         beq     L1018
-        dec     0x4C
-
-
+        dec     TIMER_1MS_B
 L1018:
-        lda     0x4D
+        lda     TIMER_1MS_C
         beq     L101E
-        dec     0x4D
-
-
+        dec     TIMER_1MS_C
 L101E:
-        dec     0x4E
+        dec     TIMER_1MS_R                             ; 100 msec yet?
         bne     L1064
         lda     #0x64
-        sta     0x4E
-        lda     0x4F
+        sta     TIMER_1MS_R
+        lda     TIMER_100MS_A                           ; decrement the 0.1s timers (stop at 0)
         beq     L102C
-        dec     0x4F
-
-
+        dec     TIMER_100MS_A
 L102C:
-        lda     0x50
+        lda     TIMER_100MS_B
         beq     L1032
-        dec     0x50
-
-
+        dec     TIMER_100MS_B
 L1032:
-        lda     0x51
+        lda     TIMER_100MS_C
         beq     L1038
-        dec     0x51
-
-
+        dec     TIMER_100MS_C
 L1038:
-        lda     0x3E
+        lda     ATIMER_B1                               ; decrement the animation timers (0.1s)
         beq     L103E
-        dec     0x3E
-
-
+        dec     ATIMER_B1
 L103E:
-        lda     0x3F
+        lda     ATIMER_B2
         beq     L1044
-        dec     0x3F
-
-
+        dec     ATIMER_B2
 L1044:
-        lda     0x40
+        lda     ATIMER_B5
         beq     L104A
-        dec     0x40
-
-
+        dec     ATIMER_B5
 L104A:
-        lda     0x41
+        lda     ATIMER_B4
         beq     L1050
-        dec     0x41
-
-
+        dec     ATIMER_B4
 L1050:
-        lda     0x42
+        lda     ATIMER_B3
         beq     L1056
-        dec     0x42
-
-
+        dec     ATIMER_B3
 L1056:
-        dec     0x52
+        dec     TIMER_100MS_R                           ; 10 secs yet?
         bne     L1064
         lda     #0x64
-        sta     0x52
-        lda     0x53
+        sta     TIMER_100MS_R
+        lda     TIMER_10S                               ; decrement the 10s timer (stop at 0)
         beq     L1064
-        dec     0x53
-
-
+        dec     TIMER_10S
 L1064:
         pla
         rti
-
-
-L1066:
-        cld
-        sei
-        ldx     #0xF0
+;
+;       Main Program Start
+;
+RESET:
+        cld                                             ; No decimal mode
+        sei                                             ; Disable interrupts during init
+        ldx     #0xF0                                   ; Stack is at 0x01F0
         txs
-        lda     #0x00
-        ldx     #0x10
-
-
-L106F:
-        sta     0x00,x
+        lda     #0x00                                   ; Clear RAM
+        ldx     #0x10                                   ; from 0x0010 to 0x007F
+ZERORAM:
+        sta     RAM_start,x
         inx
         cpx     #0x80
-        bne     L106F
-        lda     #0x00
-        sta     transport_control_reg_a
-        sta     U18_PORTB
-        sta     audio_control_reg_a
-        sta     audio_control_reg_b
-        sta     U18_edge_detect_control_DI_pos
-        sta     U19_edge_detect_control_DI_pos
-        sta     U18_06
-        sta     U19_06
-        sta     transport_control_reg_b
-        sta     U18_DDRA
+        bne     ZERORAM
+        lda     #0x00                                   ; Initialize these registers to 0x00
+        sta     transport_control_reg_a                 ; Clear transport control A, select DDRA
+        sta     U18_PORTB                               ; All button lights off
+        sta     audio_control_reg_a                     ; Clear audio control A, select DDRA
+        sta     audio_control_reg_b                     ; Clear audio control B, select DDRB
+        sta     U18_edge_detect_control_DI_pos          ; Detect PROG button release
+        sta     U19_edge_detect_control_DI_pos          ; Detect AGC8 rising edge
+        sta     U18_06                                  ; Enable PROG falling edge irq
+        sta     U19_06                                  ; Enable AGC8 falling edge irq
+        sta     transport_control_reg_b                 ; Clear transport control B, select DDRB
+        sta     U18_DDRA                                ; Buttons are inputs
         lda     #0x02
-        sta     U19_DDRA
-        sta     U19_PORTA
+        sta     U19_DDRA                                ; AGC and MIKESW are inputs, RESET Light output
+        sta     U19_PORTA                               ; turn on RESET button light
         lda     #0xFF
-        sta     audio_periph$ddr_reg_b
-        sta     U18_DDRB
-        sta     U19_DDRB
+        sta     audio_periph$ddr_reg_b                  ; DAC08 outputs
+        sta     U18_DDRB                                ; Button lights are outputs
+        sta     U19_DDRB                                ; CPU card lights are outputs
         lda     #0xFC
-        sta     transport_periph$ddr_reg_b
+        sta     transport_periph$ddr_reg_b              ; transport control, chip control are outputs, PB1 & PB0 inputs
         lda     #0x2E
-        sta     transport_control_reg_a
-        sta     transport_control_reg_b
+        sta     transport_control_reg_a                 ; transport CA2 is Read strobe (~DDR), set IRQA bit on ~DR low to high
+        sta     transport_control_reg_b                 ; transport CB2 is Write strobe (~THRL), set IRQB bit on CB1 low to high
         lda     #0x3C
-        sta     audio_control_reg_b
-        sta     audio_control_reg_a
+        sta     audio_control_reg_b                     ; CB2 high - Disable Tape Audio
+        sta     audio_control_reg_a                     ; CA2 high - Disable BG Audio
         lda     #0x10
-        sta     audio_periph$ddr_reg_b
-        sta     U19_PORTB
+        sta     audio_periph$ddr_reg_b                  ; DAC08 (mic gain) initial value
+        sta     U19_PORTB                               ; show it on CPU LEDs (LED 5)
         lda     #0x00
-        sta     0x5E
-        lda     #0x64
-        sta     0x4E
+        sta     AGC_LEVEL                               ; AGC_LEVEL = 0
+        lda     #0x64                                   ; 100 - init 1 msec master counter
+        sta     TIMER_1MS_R
         cli
-        sta     U18_1C
-        jsr     L18A0
-        jsr     L163D
+        sta     U18_1C                                  ; start 6532 timer (0x64 x 1us, irq on); IRQ then reloads for 1ms
+        jsr     AUTOINIT                                ; init animation tables and timers
+        jsr     INITBRDS                                ; init boards
         lda     #0x02
-        sta     U19_PORTA
-        lda     #0x10
-        jsr     L1530
-        lda     #0x28
-        sta     0x4F
-
-
+        sta     U19_PORTA                               ; turn on RESET light
+        lda     #TAPEMODE_STOP
+        jsr     TAPECMD                                 ; STOP tape
+        lda     #0x28                                   ; 4 seconds
+        sta     TIMER_100MS_A
 L10E6:
-        jsr     L18DD
-        lda     0x4F
-        bne     L10E6
-        jsr     L163D
-        jsr     L184E
-        lda     U18_PORTA
-        eor     #0xFF
-        cmp     #0x10
-        bne     L110C
-        lda     #0xFF
-        sta     0x98
-        sta     0x9A
-        sta     0x9C
-        sta     0x9E
-        sta     U18_PORTB
-
-
-L1109:
-        jmp     L1109
-
-
-L110C:
-        lda     #0x40
-        jsr     L1530
-        lda     0x55
-        sta     U19_PORTB
-
-
+        jsr     AUPDATE                                 ; run animations
+        lda     TIMER_100MS_A
+        bne     L10E6                                   ; for 4 seconds
+        jsr     INITBRDS                                ; init boards
+        jsr     AUDIO_IDLE                              ; background audio on
+        lda     U18_PORTA                               ; read buttons, active low
+        eor     #0xFF                                   ; now active high
+        cmp     #0x10                                   ; DIAG pushed?
+        bne     REWIND                                  ; if not, jump ahead
+        lda     #0xFF                                   ; DIAG pushed: all lights on
+        sta     board_7_periph$ddr_reg_a                ; boards 7/8 (lights)
+        sta     board_7_periph$ddr_reg_b
+        sta     board_8_periph$ddr_reg_a
+        sta     board_8_periph$ddr_reg_b
+        sta     U18_PORTB                               ; DIAG pushed: all lights on
+DIAGLOOP:
+        jmp     DIAGLOOP                                ; hang here forever
+;
+;       Rewind and find the start of the tape
+;
+REWIND:
+        lda     #TAPEMODE_REWIND
+        jsr     TAPECMD                                 ; REWIND tape
+        lda     TRACK_CTR                               ; (0 here)
+        sta     U19_PORTB                               ; show track number on CPU LEDs
 L1116:
         lda     #0x00
-        sta     0x59
-
-
+        sta     ZEROCROSS_CTR                           ; counter to zero
 L111A:
-        lda     transport_periph$ddr_reg_b
+        lda     transport_periph$ddr_reg_b              ; clear CB1 (tone edge) flag
         lda     #0x0A
-        sta     0x4B
-        inc     0x59
-        lda     0x59
+        sta     TIMER_1MS_A                             ; set a 10ms timer
+        inc     ZEROCROSS_CTR                           ; count transitions
+        lda     ZEROCROSS_CTR
         cmp     #0x64
-        bcs     L1138
-
-
+        bcs     FINDTRK                                 ; happened 100 times, tape is at the beginning, jump ahead
 L1129:
-        jsr     L18DD
-        lda     0x4B
-        beq     L1116
-        lda     transport_control_reg_b
-        bpl     L1129
+        jsr     AUPDATE                                 ; run animations
+        lda     TIMER_1MS_A
+        beq     L1116                                   ; 10ms without an edge, start over
+        lda     transport_control_reg_b                 ; transport CB1 rising edge?
+        bpl     L1129                                   ; if not, keep waiting
         jmp     L111A
-
-
-L1138:
-        lda     #0x20
-        jsr     L1530
-        lda     #0x19
-        sta     0x4F
-
-
+;
+;       Find track 1 and read the tape directory
+;
+FINDTRK:
+        lda     #TAPEMODE_FFWD
+        jsr     TAPECMD                                 ; FFWD tape
+        lda     #0x19                                   ; 2.5 secs
+        sta     TIMER_100MS_A
 L1141:
-        jsr     L18DD
-        lda     0x4F
+        jsr     AUPDATE
+        lda     TIMER_100MS_A
         bne     L1141
         lda     #0x00
-        sta     0x55
+        sta     TRACK_CTR                               ; tape is before track 1
         lda     #0x01
-        sta     0x56
-        sta     0x57
-        jsr     L146B
-        lda     #0x80
-        jsr     L1530
-        jsr     L14D0
-        lda     #0x96
-        sta     0x4F
-        lda     #0x80
-        jsr     L1530
-        jsr     L1530
-
-
-L1169:
-        jsr     L11E2
-        cmp     #0x24
-        bne     L1169
-
-
+        sta     SEEK_TRK                                ; seek track 1 (directory)
+        sta     SEQ_TRK                                 ; first sequential track
+        jsr     SEEKTRK                                 ; move to track 1
+        lda     #TAPEMODE_PLAY
+        jsr     TAPECMD                                 ; PLAY tape
+        jsr     CUETRK                                  ; play until data carrier, then stop
+        lda     #0x96                                   ; 15 seconds
+        sta     TIMER_100MS_A                           ; timeout for the directory
+        lda     #TAPEMODE_PLAY
+        jsr     TAPECMD                                 ; PLAY tape
+        jsr     TAPECMD                                 ; PLAY tape (again)
+READDIR:
+        jsr     GETDIRBYTE                              ; loop until '$' (0x24) received
+        cmp     #'$
+        bne     READDIR
 L1170:
-        jsr     L11E2
-        cmp     #0x24
+        jsr     GETDIRBYTE                              ; eat any additional '$' received
+        cmp     #'$
         beq     L1170
-        and     #0x3F
-        cmp     0x56
-        beq     L1184
-        jmp     L1066
-        lda     #0x00
-        sta     0x49
-
-
-L1184:
-        jsr     L11E2
-        cmp     #0x28
-        bne     L1184
-        jsr     L11E2
-        cmp     #0x47
-        bcc     L11BD
+        and     #0x3F                                   ; track letter -> track number
+        cmp     SEEK_TRK                                ; is it track 1?
+        beq     DIRSTART                                ; yes, read the directory
+        jmp     RESET                                   ; else start over
+;
+        lda     #0x00                                   ; unreachable
+        sta     DIR_STATE
+DIRSTART:
+        jsr     GETDIRBYTE                              ; eat chars until a '(' (0x28)
+        cmp     #'(
+        bne     DIRSTART
+        jsr     GETDIRBYTE                              ; get the track count
+        cmp     #0x47                                   ; 'G'-'Y' = 7-25 tracks
+        bcc     DIRERR
         cmp     #0x5A
-        bcs     L11BD
-        and     #0x1F
+        bcs     DIRERR
+        and     #0x1F                                   ; count = letter & 0x1F
         ldx     #0x00
-        ldy     #0x00
-
-
-L119C:
-        sta     0x70,x
+        ldy     #0x00                                   ; y = index into DIRTYPES
+; process 0x47 to 0x59 which is now 0x07 to 0x19
+DIRLOOP:
+        sta     DIR_TABLE,x                             ; DIR_TABLE[0] = count, DIR_TABLE[n] = type of track n
         inx
-        jsr     L11E2
-        cmp     X11DA,y
-        beq     L119C
-        iny
-        cmp     X11DA,y
-        bne     L11BD
-        cpy     #0x07
-        bne     L119C
+        jsr     GETDIRBYTE                              ; get the next track type
+        cmp     DIRTYPES,y                              ; same type as the previous track?
+        beq     DIRLOOP                                 ; yes, store it
+        iny                                             ; else it must be the next type in DIRTYPES
+        cmp     DIRTYPES,y
+        bne     DIRERR                                  ; out of order, error
+        cpy     #0x07                                   ; reached the ')' terminator?
+        bne     DIRLOOP                                 ; no, store it
         dex
-        cpx     0x70
-        bne     L11BD
+        cpx     DIR_TABLE                               ; number of entries == count?
+        bne     DIRERR                                  ; no, error
         lda     #0x00
-        sta     0x49
-        jmp     L1202
-
-
-L11BD:
-        lda     0x49
-        beq     L11D3
-
-
-L11C1:
+        sta     DIR_STATE                               ; directory OK
+        jmp     READY
+;
+DIRERR:
+        lda     DIR_STATE
+        beq     DIRRETRY                                ; first error, retry
+DIRFAIL:
         lda     #0xFF
-        sta     0x49
-        sta     U18_PORTB
-        sta     U19_PORTB
-        lda     #0x10
-        jsr     L1530
-        jmp     L11C1
-
-
-L11D3:
+        sta     DIR_STATE                               ; second error, give up
+        sta     U18_PORTB                               ; all button lights on
+        sta     U19_PORTB                               ; all CPU LEDs on
+        lda     #TAPEMODE_STOP
+        jsr     TAPECMD                                 ; STOP tape
+        jmp     DIRFAIL                                 ; hang here forever
+;
+DIRRETRY:
         lda     #0x80
-        sta     0x49
-        jmp     L1184
-
-
-X11DA:
-        .byte   0x44,0x52,0x42,0x43,0x53,0x49,0x52,0x29
-
-L11E2:
-        lda     0x4F
-        beq     L11F1
-        lda     transport_control_reg_a
-        bpl     L11E2
-        lda     transport_periph$ddr_reg_a
+        sta     DIR_STATE                               ; remember one error
+        jmp     DIRSTART                                ; look for the next '('
+;
+;       Track types, in the order they appear in the directory
+;
+DIRTYPES:
+        .ascii  "DRBCSIR)"
+;
+;       Read a byte from the tape, with timeout
+;
+GETDIRBYTE:
+        lda     TIMER_100MS_A
+        beq     DIRTIMEOUT                              ; timed out?
+        lda     transport_control_reg_a                 ; Wait for Transport Byte
+        bpl     GETDIRBYTE
+        lda     transport_periph$ddr_reg_a              ; Read Transport Byte
         and     #0x7F
         rts
-
-
-L11F1:
-        lda     0x49
-        beq     L11F8
-        jmp     L11C1
-
-
+;
+DIRTIMEOUT:
+        lda     DIR_STATE
+        beq     L11F8                                   ; no errors yet?
+        jmp     DIRFAIL                                 ; else give up
+;
 L11F8:
         lda     #0x0F
-        sta     0x49
+        sta     DIR_STATE                               ; no directory - use the fixed track layout
         lda     #0x02
-        sta     0x57
+        sta     SEQ_TRK                                 ; first show is track 2
+        pla                                             ; discard GETDIRBYTE return address
         pla
-        pla
-
-
-L1202:
-        jsr     L18A0
+;
+;       Ready to run - wait on track 2
+;
+READY:
+        jsr     AUTOINIT                                ; restart animations
         lda     #0x02
-        sta     0x56
-        jsr     L146B
+        sta     SEEK_TRK
+        jsr     SEEKTRK                                 ; move to track 2
         lda     #0x00
-        sta     U19_PORTA
+        sta     U19_PORTA                               ; turn off RESET light
         lda     #0x00
-        sta     0x63
-
-
-L1215:
-        lda     #0x24
-        sta     0x53
-
-
-L1219:
-        lda     #0x0A
-        sta     0x4F
-
-
-L121D:
-        jsr     L18DD
-        lda     0x63
-        bmi     L1227
-        jsr     L15D7
-
-
-L1227:
-        lda     0x6B
-        bmi     L1272
-        bne     L123E
-        lda     #0x64
-        sta     0x50
-        lda     #0x80
-        jsr     L1530
+        sta     AGC_STATE                               ; start an AGC mic measurement
+;
+;       Idle loop
+;
+IDLE:
+        lda     #0x24                                   ; 36 x 10s = 6 minutes
+        sta     TIMER_10S                               ; start the auto-run timer
+IDLE1S:
+        lda     #0x0A                                   ; 1 second (not tested in this loop)
+        sta     TIMER_100MS_A
+IDLELOOP:
+        jsr     AUPDATE                                 ; run animations
+        lda     AGC_STATE
+        bmi     CUECHK                                  ; AGC measurement done?
+        jsr     AGCMICRD                                ; no, keep sampling the mic
+CUECHK:
+        lda     CUE_STATE
+        bmi     BTNCHK                                  ; 0x80: tape is cued, check buttons
+        bne     L123E                                   ; 0x02/0x03: cueing in progress / timed out
+        lda     #0x64                                   ; 10 secs
+        sta     TIMER_100MS_B                           ; 0x00: start cueing, with a timeout
+        lda     #TAPEMODE_PLAY
+        jsr     TAPECMD                                 ; PLAY tape
         lda     #0x03
-        sta     0x6B
-        lda     #0xA0
-        sta     0x4C
-
-
+        sta     CUE_STATE                               ; cueing
+        lda     #0xA0                                   ; 160 ms
+        sta     TIMER_1MS_B
 L123E:
-        lda     0x6B
-        ror
-        bcc     L124E
-        lda     0x50
+        lda     CUE_STATE
+        ror     a
+        bcc     L124E                                   ; not cueing
+        lda     TIMER_100MS_B                           ; 10s timeout?
         bne     L124E
         lda     #0x02
-        sta     0x6B
-        jmp     L1265
-
-
+        sta     CUE_STATE                               ; timed out, give up
+        jmp     SELCLR
+;
 L124E:
         lda     transport_periph$ddr_reg_b
-        ror
+        ror     a                                       ; carrier (PB0)?
         bcs     L1258
-        lda     #0xA0
-        sta     0x4C
-
-
+        lda     #0xA0                                   ; no carrier: restart 160 ms
+        sta     TIMER_1MS_B
 L1258:
-        lda     0x4C
-        bne     L126D
-        lda     #0x10
-        jsr     L1530
+        lda     TIMER_1MS_B
+        bne     L126D                                   ; 160 ms of carrier yet?
+        lda     #TAPEMODE_STOP
+        jsr     TAPECMD                                 ; STOP tape at the start of the data
         lda     #0x80
-        sta     0x6B
-
-
-L1265:
+        sta     CUE_STATE                               ; cued
+SELCLR:
         lda     #0x80
         and     U18_PORTB
-        sta     U18_PORTB
-
-
+        sta     U18_PORTB                               ; turn off all but PROG light
 L126D:
-        lda     0x6B
-        ror
-        bcs     L121D
-
-
-L1272:
-        jsr     L154D
-        jsr     L15A4
-        lda     0x5A
-        bne     L121D
+        lda     CUE_STATE
+        ror     a
+        bcs     IDLELOOP                                ; still cueing, loop
+BTNCHK:
+        jsr     BTNSCAN                                 ; read and debounce buttons
+        jsr     AGCUPD
+        lda     BTN_STATE
+        bne     IDLELOOP                                ; wait for debounce to finish
         lda     U18_PORTB
-        bpl     L1215
-        rol
-        rol
+        bpl     IDLE                                    ; PROG light off: idle, hold the auto-run timer
+        rol     a
+        rol     a
         bcc     L1288
-        jmp     L1326
-
-
+        jmp     SKIPSHOW                                ; SKIP light on
+;
 L1288:
-        rol
+        rol     a
         bcc     L128E
-        jmp     L12EC
-
-
+        jmp     NEXTSHOW                                ; NEXT light on
+;
 L128E:
-        rol
+        rol     a
         bcc     L1294
-        jmp     L12A2
-
-
+        jmp     DIAGSHOW                                ; DIAG light on
+;
 L1294:
-        and     #0xF0
-        beq     L129B
-        jmp     L132F
-
-
-L129B:
-        lda     0x53
-        beq     L12EC
-        jmp     L121D
-
-
-L12A2:
-        lda     #0x01
-        sta     0x56
-        jsr     L146B
-        jsr     L14D0
-        jsr     L16E3
-        inc     0x56
-        jsr     L147B
-        jmp     L1215
-        inc     0x31
-        jsr     L1671
-        lda     0x32
-        cmp     #0x02
-        beq     L12C5
-        jmp     L121D
-
-
-L12C5:
-        lda     #0x31
-        jsr     L16B3
-        lda     #0x28
-        sta     0x4F
-
-
+        and     #0xF0                                   ; SPEC/INTRO/B'DAY/CHEER lights
+        beq     NOSEL
+        jmp     SPECSHOW                                ; one of them is on
+;
+NOSEL:
+        lda     TIMER_10S                               ; no show selected
+        beq     NEXTSHOW                                ; auto-run timer expired: play the next show
+        jmp     IDLELOOP
+;
+;       DIAG selected - play track 1
+;
+DIAGSHOW:
+        lda     #0x01                                   ; DIAG: play track 1
+        sta     SEEK_TRK
+        jsr     SEEKTRK
+        jsr     CUETRK                                  ; play until data carrier, then stop
+        jsr     PLAYTRK                                 ; play it
+        inc     SEEK_TRK
+        jsr     SEEKFWD                                 ; then move to track 2
+        jmp     IDLE
+;
+;       Start a show on the satellite stage
+;       (unreachable: nothing jumps here in this version)
+;
+SATSHOW:
+        inc     SAT_TURN                                ; main stage plays next time
+        jsr     UARTRECV                                ; listen to the satellite for 0.2s
+        lda     UART_RESULT
+        cmp     #0x02                                   ; satellite waiting ("M2")?
+        beq     SATSTART
+        jmp     IDLELOOP                                ; no answer, try again later
+;
+SATSTART:
+        lda     #'1
+        jsr     UARTSEND                                ; send "S1" - start the satellite show
+        lda     #0x28                                   ; 4 seconds
+        sta     TIMER_100MS_A
 L12CE:
-        jsr     L18DD
-        lda     0x4F
+        jsr     AUPDATE
+        lda     TIMER_100MS_A
         bne     L12CE
-        jsr     L1671
-        lda     0x32
-        cmp     #0x01
-        beq     L12E1
-        jmp     L121D
-
-
-L12E1:
+        jsr     UARTRECV                                ; listen to the satellite for 0.2s
+        lda     UART_RESULT
+        cmp     #0x01                                   ; satellite playing ("M1")?
+        beq     SATPLAYING
+        jmp     IDLELOOP
+;
+SATPLAYING:
         lda     U18_PORTB
         and     #0x80
-        sta     U18_PORTB
-        jmp     L1215
-
-
-L12EC:
-        lda     0x49
+        sta     U18_PORTB                               ; turn off all but PROG light
+        jmp     IDLE
+;
+NEXTSHOW:
+        lda     DIR_STATE
         cmp     #0x0F
-        beq     L1338
-        lda     #0x52
-        sta     0x4A
-        ldx     0x44
-        jsr     L145B
-        stx     0x44
+        beq     NEXTSEQ                                 ; no directory
+        lda     #'R                                     ; find the next 'R' show
+        sta     DIR_TYPE
+        ldx     DIRIDX_R
+        jsr     FINDTYPE
+        stx     DIRIDX_R
+        lda     #0xA0                                   ; PROG and NEXT lights on, others off
+        sta     U18_PORTB
+        jsr     SEEKTRK                                 ; seek to it
+        jsr     CUETRK                                  ; play until data carrier, then stop
+        jsr     AUPDATE
+        jsr     PLAYTRK                                 ; play the show
+ADVTRK:
+        lda     SEEK_TRK
+        cmp     DIR_TABLE                               ; last track?
+        bcs     WRAPTRK
+        inc     SEEK_TRK
+        jsr     SEEKFWD                                 ; cue up the next track
+        jmp     IDLE
+;
+WRAPTRK:
+        lda     #0x02                                   ; wrap to track 2
+        sta     SEEK_TRK
+        jsr     SEEKREV                                 ; rewind to it
+        jmp     IDLE
+;
+SKIPSHOW:
+        lda     DIR_STATE
+        cmp     #0x0F
+        beq     ADVSEQ
+        jmp     ADVTRK                                  ; SKIP: just move to the next track
+;
+SPECSHOW:
+        lda     DIR_STATE
+        cmp     #0x0F
+        beq     SPECSEQ
+        jmp     SPECDIR
+;
+NEXTSEQ:
         lda     #0xA0
-        sta     U18_PORTB
-        jsr     L146B
-        jsr     L14D0
-        jsr     L18DD
-        jsr     L16E3
-
-
-L130E:
-        lda     0x56
-        cmp     0x70
-        bcs     L131C
-        inc     0x56
-        jsr     L147B
-        jmp     L1215
-
-
-L131C:
-        lda     #0x02
-        sta     0x56
-        jsr     L1494
-        jmp     L1215
-
-
-L1326:
-        lda     0x49
-        cmp     #0x0F
-        beq     L134D
-        jmp     L130E
-
-
-L132F:
-        lda     0x49
-        cmp     #0x0F
-        beq     L137C
-        jmp     L1405
-
-
-L1338:
-        lda     #0xA0
-        sta     U18_PORTB
-        lda     0x57
-        sta     0x56
-        jsr     L146B
-        jsr     L14D0
-        jsr     L18DD
-        jsr     L16E3
-
-
-L134D:
-        lda     0x57
-        cmp     0x56
-        bne     L1374
-        inc     0x57
-        lda     0x57
-        cmp     #0x06
+        sta     U18_PORTB                               ; PROG and NEXT lights on, others off
+        lda     SEQ_TRK                                 ; next sequential show
+        sta     SEEK_TRK
+        jsr     SEEKTRK                                 ; seek to it
+        jsr     CUETRK                                  ; play until data carrier, then stop
+        jsr     AUPDATE
+        jsr     PLAYTRK                                 ; play the show
+ADVSEQ:
+        lda     SEQ_TRK
+        cmp     SEEK_TRK
+        bne     L1374                                   ; played a special, not the next show
+        inc     SEQ_TRK
+        lda     SEQ_TRK
+        cmp     #0x06                                   ; tracks 6-11 are specials, skip them
         beq     L136F
-        cmp     #0x10
+        cmp     #0x10                                   ; tracks 16-21 are specials, skip them
         beq     L136F
-        cmp     #0x1A
+        cmp     #0x1A                                   ; past track 25?
         bne     L1374
+        lda     #0x02                                   ; wrap to track 2
+        sta     SEQ_TRK
         lda     #0x02
-        sta     0x57
-        lda     #0x02
-        sta     U19_PORTA
-        jmp     L1202
-
-
+        sta     U19_PORTA                               ; turn on RESET light
+        jmp     READY
+;
 L136F:
         clc
         adc     #0x06
-        sta     0x57
-
-
+        sta     SEQ_TRK
 L1374:
-        inc     0x56
-        jsr     L147B
-        jmp     L1215
-
-
-L137C:
+        inc     SEEK_TRK
+        jsr     SEEKFWD                                 ; cue up the next track
+        jmp     IDLE
+;
+;       Special selected, no directory: fixed track numbers
+;
+SPECSEQ:
         lda     U18_PORTB
-        sta     0x5C
+        sta     LAMP_SAVE                               ; remember the lights
         and     #0x0F
-        sta     0x5D
-        ror
-        bcc     L138C
-        lda     #0x09
+        sta     LAMP_BLINK                              ; selected special light(s)
+        ror     a
+        bcc     L138C                                   ; not CHEER
+        lda     #0x09                                   ; CHEER = track 9
         bne     L13AB
-
-
 L138C:
-        ror
-        bcc     L13A2
+        ror     a
+        bcc     L13A2                                   ; not B'DAY
         clc
-        lda     #0x06
-        adc     0x58
-        inc     0x58
-        ldx     0x58
+        lda     #0x06                                   ; B'DAY = tracks 6,7,8 in rotation
+        adc     BDAY_CTR
+        inc     BDAY_CTR
+        ldx     BDAY_CTR
         cpx     #0x03
         bcc     L13AB
         ldx     #0x00
-        stx     0x58
+        stx     BDAY_CTR
         beq     L13AB
-
-
 L13A2:
-        ror
-        bcc     L13A9
-        lda     #0x0B
+        ror     a
+        bcc     L13A9                                   ; not INTRO
+        lda     #0x0B                                   ; INTRO = track 11
         bne     L13AB
-
-
 L13A9:
-        lda     #0x0A
-
-
+        lda     #0x0A                                   ; SPEC = track 10
 L13AB:
-        ldx     0x57
-        cpx     #0x0E
+        ldx     SEQ_TRK
+        cpx     #0x0E                                   ; in the second half of the tape?
         bcc     L13B4
         clc
-        adc     #0x0A
-
-
+        adc     #0x0A                                   ; use tracks 16-21 instead
 L13B4:
-        sta     0x56
-
-
-L13B6:
-        jsr     L146B
-        jsr     L14D0
-        jsr     L184E
-        jsr     L18DD
-        lda     #0x3C
-        sta     0x53
-
-
+        sta     SEEK_TRK
+;
+;       Cue up the special, wait for its button to be pushed again
+;
+SPECCUE:
+        jsr     SEEKTRK                                 ; seek to the selected track
+        jsr     CUETRK                                  ; play until data carrier, then stop
+        jsr     AUDIO_IDLE                              ; background audio on
+        jsr     AUPDATE
+SPECWAIT:
+        lda     #0x3C                                   ; 60 x 10s = 10 minutes
+        sta     TIMER_10S                               ; start a 10 minute timeout
 L13C6:
-        lda     #0xFA
-        sta     0x4C
-
-
+        lda     #0xFA                                   ; 250ms
+        sta     TIMER_1MS_B
 L13CA:
-        jsr     L154D
-        lda     0x5A
-        bne     L13E6
-        lda     0x53
-        beq     L13F7
-        jsr     L18DD
-        lda     0x4C
+        jsr     BTNSCAN                                 ; Wait for the selected button to be pushed again
+        lda     BTN_STATE
+        bne     SPECBTN                                 ; button pushed
+        lda     TIMER_10S
+        beq     SPECABORT                               ; timed out, cancel
+        jsr     AUPDATE
+        lda     TIMER_1MS_B
         bne     L13CA
         lda     U18_PORTB
-        eor     0x5D
+        eor     LAMP_BLINK                              ; blink the selected light(s)
         sta     U18_PORTB
-        bne     L13C6
-
-
-L13E6:
-        jsr     L18DD
-        jsr     L154D
-        lda     0x5A
-        bne     L13E6
+        bne     L13C6                                   ; (always)
+SPECBTN:
+        jsr     AUPDATE
+        jsr     BTNSCAN
+        lda     BTN_STATE
+        bne     SPECBTN                                 ; wait for debounce to finish
         lda     U18_PORTB
-        cmp     0x5C
-        beq     L13FA
-
-
-L13F7:
-        jmp     L1219
-
-
-L13FA:
-        jsr     L16E3
-        inc     0x56
-        jsr     L147B
-        jmp     L1215
-
-
-L1405:
+        cmp     LAMP_SAVE                               ; same lights as when selected?
+        beq     SPECPLAY                                ; yes, play it
+SPECABORT:
+        jmp     IDLE1S                                  ; no (PROG or another button), cancel
+;
+SPECPLAY:
+        jsr     PLAYTRK                                 ; play the show
+        inc     SEEK_TRK
+        jsr     SEEKFWD                                 ; cue up the next track
+        jmp     IDLE
+;
+;       Special selected, with directory
+;
+SPECDIR:
         lda     U18_PORTB
-        sta     0x5C
+        sta     LAMP_SAVE                               ; remember the lights
         and     #0x0F
-        sta     0x5D
-        ror
+        sta     LAMP_BLINK                              ; selected special light(s)
+        ror     a
         bcc     L1414
-        jmp     L1431
-
-
+        jmp     SEL_CHEER                               ; CHEER
+;
 L1414:
-        ror
+        ror     a
         bcc     L141A
-        jmp     L1423
-
-
+        jmp     SEL_BDAY                                ; B'DAY
+;
 L141A:
-        ror
+        ror     a
         bcc     L1420
-        jmp     L144D
-
-
+        jmp     SEL_INTRO                               ; INTRO
+;
 L1420:
-        jmp     L143F
-
-
-L1423:
-        lda     #0x42
-        sta     0x4A
-        ldx     0x45
-        jsr     L145B
-        stx     0x45
-        jmp     L13B6
-
-
-L1431:
-        lda     #0x43
-        sta     0x4A
-        ldx     0x46
-        jsr     L145B
-        stx     0x46
-        jmp     L13B6
-
-
-L143F:
-        lda     #0x53
-        sta     0x4A
-        ldx     0x47
-        jsr     L145B
-        stx     0x47
-        jmp     L13B6
-
-
-L144D:
-        lda     #0x49
-        sta     0x4A
-        ldx     0x48
-        jsr     L145B
-        stx     0x48
-        jmp     L13B6
-
-
-L145B:
-        inx
-        cpx     #0x1F
+        jmp     SEL_SPEC                                ; SPEC
+;
+SEL_BDAY:
+        lda     #'B                                     ; find the next 'B' (B'DAY) track
+        sta     DIR_TYPE
+        ldx     DIRIDX_B
+        jsr     FINDTYPE
+        stx     DIRIDX_B
+        jmp     SPECCUE
+;
+SEL_CHEER:
+        lda     #'C                                     ; find the next 'C' (CHEER) track
+        sta     DIR_TYPE
+        ldx     DIRIDX_C
+        jsr     FINDTYPE
+        stx     DIRIDX_C
+        jmp     SPECCUE
+;
+SEL_SPEC:
+        lda     #'S                                     ; find the next 'S' (SPEC) track
+        sta     DIR_TYPE
+        ldx     DIRIDX_S
+        jsr     FINDTYPE
+        stx     DIRIDX_S
+        jmp     SPECCUE
+;
+SEL_INTRO:
+        lda     #'I                                     ; find the next 'I' (INTRO) track
+        sta     DIR_TYPE
+        ldx     DIRIDX_I
+        jsr     FINDTYPE
+        stx     DIRIDX_I
+        jmp     SPECCUE
+;
+;       Find the next directory entry of type DIR_TYPE after x
+;
+FINDTYPE:
+        inx                                             ; next directory entry
+        cpx     #0x1F                                   ; past entry 30?
         bne     L1462
-        ldx     #0x02
-
-
+        ldx     #0x02                                   ; wrap to track 2
 L1462:
-        lda     0x70,x
-        cmp     0x4A
-        bne     L145B
-        stx     0x56
+        lda     DIR_TABLE,x                             ; DIR_TABLE,x - note: x >= 0x10 reaches I/O space (0x80+)
+        cmp     DIR_TYPE                                ; the type we want?
+        bne     FINDTYPE
+        stx     SEEK_TRK                                ; found, seek to it
         rts
-
-
-L146B:
-        lda     0x56
-        cmp     0x55
-        bcc     L1477
-        beq     L1476
-        jsr     L147B
-
-
+;
+;       Seek the tape to track SEEK_TRK
+;
+SEEKTRK:
+        lda     SEEK_TRK                                ; A = seek track
+        cmp     TRACK_CTR
+        bcc     L1477                                   ; if seek track < last track, rewind
+        beq     L1476                                   ; if seek track = last track, return
+        jsr     SEEKFWD                                 ; if seek track > last track, ffwd
 L1476:
         rts
-
-
+;
 L1477:
-        jsr     L1494
+        jsr     SEEKREV
         rts
-
-
-L147B:
-        lda     #0x20
-        jsr     L1530
-        jsr     L1508
-        inc     0x55
-        lda     0x55
-        sta     U19_PORTB
-        lda     0x56
-        cmp     0x55
-        bne     L147B
-        jsr     L14AF
+;
+SEEKFWD:
+        lda     #TAPEMODE_FFWD
+        jsr     TAPECMD                                 ; FFWD Tape
+        jsr     WAITTONE                                ; wait for the next track marker
+        inc     TRACK_CTR
+        lda     TRACK_CTR
+        sta     U19_PORTB                               ; show track number on CPU LEDs
+        lda     SEEK_TRK
+        cmp     TRACK_CTR
+        bne     SEEKFWD
+        jsr     ALIGNTRK                                ; back up to the start of the track
         rts
-
-
-L1494:
-        inc     0x55
-
-
+;
+SEEKREV:
+        inc     TRACK_CTR                               ; rewinding: the marker of the current track comes first
 L1496:
-        lda     #0x40
-        jsr     L1530
-        jsr     L1508
-        dec     0x55
-        lda     0x55
-        sta     U19_PORTB
-        lda     0x56
-        cmp     0x55
+        lda     #TAPEMODE_REWIND
+        jsr     TAPECMD                                 ; REWIND Tape
+        jsr     WAITTONE                                ; wait for the previous track marker
+        dec     TRACK_CTR
+        lda     TRACK_CTR
+        sta     U19_PORTB                               ; show track number on CPU LEDs
+        lda     SEEK_TRK
+        cmp     TRACK_CTR
         bne     L1496
-        jsr     L14C2
+        jsr     ALIGNFWD                                ; forward to the start of the track
         rts
-
-
-L14AF:
-        lda     #0x40
-        jsr     L1530
-        jsr     L1508
-        lda     #0x03
-        sta     0x4F
-
-
+;
+;       Back up to the start of the track marker
+;
+ALIGNTRK:
+        lda     #TAPEMODE_REWIND
+        jsr     TAPECMD                                 ; REWIND Tape
+        jsr     WAITTONE                                ; back over the track marker
+        lda     #0x03                                   ; 0.3 secs
+        sta     TIMER_100MS_A
 L14BB:
-        jsr     L18DD
-        lda     0x4F
+        jsr     AUPDATE
+        lda     TIMER_100MS_A
         bne     L14BB
-
-
-L14C2:
-        lda     #0x20
-        jsr     L1530
-        jsr     L1508
-        lda     #0x10
-        jsr     L1530
+ALIGNFWD:
+        lda     #TAPEMODE_FFWD
+        jsr     TAPECMD                                 ; FFWD Tape
+        jsr     WAITTONE                                ; forward to the track marker
+        lda     #TAPEMODE_STOP
+        jsr     TAPECMD                                 ; STOP Tape
         rts
-
-
-L14D0:
-        lda     0x6B
+;
+;       Cue the tape: play until data carrier, then stop
+;
+CUETRK:
+        lda     CUE_STATE                               ; already cued?
         bmi     L1507
-        lda     #0x80
-        jsr     L1530
-        lda     #0xFA
-        sta     0x4B
-
-
+        lda     #TAPEMODE_PLAY
+        jsr     TAPECMD                                 ; PLAY Tape
+        lda     #0xFA                                   ; 250 msec
+        sta     TIMER_1MS_A
 L14DD:
-        jsr     L18DD
-        lda     0x4B
-        bne     L14DD
-
-
+        jsr     AUPDATE
+        lda     TIMER_1MS_A
+        bne     L14DD                                   ; wait 250 msec
 L14E4:
-        jsr     L18DD
-        lda     transport_periph$ddr_reg_b
-        ror
+        jsr     AUPDATE
+        lda     transport_periph$ddr_reg_b              ; wait for carrier
+        ror     a
         bcc     L14E4
-        lda     #0xA0
-        sta     0x4B
-
-
+        lda     #0xA0                                   ; 160 msec
+        sta     TIMER_1MS_A
 L14F1:
         lda     transport_periph$ddr_reg_b
-        ror
-        bcc     L14DD
-        jsr     L18DD
-        lda     0x4B
-        bne     L14F1
-        lda     #0x10
-        jsr     L1530
+        ror     a
+        bcc     L14DD                                   ; carrier lost, start over
+        jsr     AUPDATE
+        lda     TIMER_1MS_A
+        bne     L14F1                                   ; until 160 msec of consecutive carrier
+        lda     #TAPEMODE_STOP
+        jsr     TAPECMD                                 ; STOP tape at the start of the data
         lda     #0x80
-        sta     0x6B
-
-
+        sta     CUE_STATE                               ; cued
 L1507:
         rts
-
-
-L1508:
-        lda     0x55
-        sta     U19_PORTB
-
-
+;
+;       Wait for a track marker tone during FFWD/REWIND
+;       (33 zero crossings, each within 20ms)
+;
+WAITTONE:
+        lda     TRACK_CTR
+        sta     U19_PORTB                               ; show track number on CPU LEDs
 L150D:
         lda     #0x00
-        sta     0x59
-
-
+        sta     ZEROCROSS_CTR
 L1511:
-        lda     transport_periph$ddr_reg_b
+        lda     transport_periph$ddr_reg_b              ; clear CB1 (tone edge) flag
         lda     #0x14
-        sta     0x4B
-        inc     0x59
-        lda     0x59
-        cmp     #0x21
-        bcs     L152F
-
-
+        sta     TIMER_1MS_A                             ; set a 20ms timer
+        inc     ZEROCROSS_CTR
+        lda     ZEROCROSS_CTR
+        cmp     #0x21                                   ; wait for 33 rising edges, each within 20ms window
+        bcs     L152F                                   ; found, exit
 L1520:
-        jsr     L18DD
-        lda     0x4B
-        beq     L150D
-        lda     transport_control_reg_b
-        bpl     L1520
+        jsr     AUPDATE                                 ; run animations
+        lda     TIMER_1MS_A
+        beq     L150D                                   ; 20 msec without an edge, start over
+        lda     transport_control_reg_b                 ; transport CB1 rising edge?
+        bpl     L1520                                   ; if not, keep waiting
         jmp     L1511
-
-
+;
 L152F:
         rts
-
-
-L1530:
-        sta     transport_periph$ddr_reg_b
+;
+;       Send Transport command for 0.250 sec
+;       (Unified)
+;
+TAPECMD:
+        sta     transport_periph$ddr_reg_b              ; enable output line
         lda     #0xFA
-        sta     0x4B
-
-
+        sta     TIMER_1MS_A
 L1537:
-        jsr     L18DD
-        lda     0x4B
+        jsr     AUPDATE                                 ; run animations
+        lda     TIMER_1MS_A
         bne     L1537
         lda     transport_periph$ddr_reg_b
-        and     #0x60
-        bne     L154C
-        lda     #0x00
-        sta     transport_periph$ddr_reg_b
-        sta     0x6B
-
-
+        and     #TAPEMODE_REWIND | #TAPEMODE_FFWD       ; Is it a REWIND or FFWD?
+        bne     L154C                                   ; Yes, go to exit
+        lda     #0x00                                   ; else unassert STOP or PLAY
+        sta     transport_periph$ddr_reg_b              ; and then exit
+        sta     CUE_STATE                               ; STOP/PLAY: tape is no longer cued
 L154C:
         rts
-
-
-L154D:
-        lda     0x5A
-        bne     L157A
-        lda     U18_PORTA
-        eor     #0xFF
-        beq     L1579
-        sta     0x5B
-        bpl     L1565
-        eor     U18_PORTB
+;
+;       Read and debounce the buttons
+;
+BTNSCAN:
+        lda     BTN_STATE
+        bne     L157A                                   ; debounce in progress
+        lda     U18_PORTA                               ; read buttons, active low
+        eor     #0xFF                                   ; now active high
+        beq     L1579                                   ; nothing pushed, jump to exit
+        sta     BTN_NEW                                 ; buffer buttons (active high) in BTN_NEW
+        bpl     L1565                                   ; PROG not pushed, jump
+        eor     U18_PORTB                               ; PROG pushed: toggle the lights of all pushed buttons
         sta     U18_PORTB
         jmp     L1571
-
-
+;
 L1565:
         lda     U18_PORTB
         and     #0x80
-        beq     L1579
-        ora     0x5B
+        beq     L1579                                   ; ignore other buttons unless the PROG light is on
+        ora     BTN_NEW                                 ; light the pushed buttons
         sta     U18_PORTB
-
-
 L1571:
         lda     #0x80
-        sta     0x5A
-        lda     #0x14
-        sta     0x4B
-
-
+        sta     BTN_STATE                               ; debounce state 0x80: pushed
+        lda     #0x14                                   ; 20 msec
+        sta     TIMER_1MS_A
 L1579:
         rts
-
-
+;
 L157A:
-        lda     0x5A
-        rol
-        bcc     L1588
-        lda     0x4B
+        lda     BTN_STATE
+        rol     a
+        bcc     L1588                                   ; state 0x80?
+        lda     TIMER_1MS_A                             ; 20 msec yet?
         bne     L15A3
-        lda     #0x40
-        sta     0x5A
+        lda     #0x40                                   ; state 0x40: wait for release
+        sta     BTN_STATE
         rts
-
-
+;
 L1588:
-        rol
-        bcc     L159B
-        lda     U18_PORTA
-        eor     #0xFF
-        bne     L15A3
+        rol     a
+        bcc     L159B                                   ; state 0x40?
+        lda     U18_PORTA                               ; read buttons, active low
+        eor     #0xFF                                   ; now active high
+        bne     L15A3                                   ; something pushed, exit
         lda     #0x20
-        sta     0x5A
+        sta     BTN_STATE                               ; state 0x20: released
         lda     #0x14
-        sta     0x4B
+        sta     TIMER_1MS_A                             ; 20 msec
         rts
-
-
+;
 L159B:
-        lda     0x4B
+        lda     TIMER_1MS_A                             ; state 0x20: 20 msec yet?
         bne     L15A3
         lda     #0x00
-        sta     0x5A
-
-
+        sta     BTN_STATE                               ; state 0: done
 L15A3:
         rts
-
-
-L15A4:
-        lda     U19_PORTA
-        eor     #0xFF
-        lsr
-        lsr
-        lsr
-        lsr
+;
+;        Do AGC Mic Logic
+;
+AGCUPD:
+        lda     U19_PORTA                               ; read AGC knob
+        eor     #0xFF                                   ; invert the bits
+        lsr     a                                       ; get into lower nibble
+        lsr     a
+        lsr     a
+        lsr     a
         clc
-        adc     0x5E
+        adc     AGC_LEVEL                               ; add audio level to it
         tax
-        lda     X162C,x
-        sta     0x62
-        lda     0x4D
-        bne     L15D0
+        lda     AGCTABLE,x                              ; and get the table value
+        sta     AGC_GAIN                                ; store this value in AGC_GAIN
+        lda     TIMER_1MS_C                             ; 10ms timer expired?
+        bne     L15D0                                   ; no, just update CPU Leds
         lda     #0x0A
-        sta     0x4D
-        lda     0x62
-        cmp     audio_periph$ddr_reg_b
+        sta     TIMER_1MS_C                             ; restart 10ms timer
+        lda     AGC_GAIN                                ; every 10ms, adjust gain by 1 if needed
+        cmp     audio_periph$ddr_reg_b                  ; compare with current value
         bcc     L15CD
         beq     L15D0
-        inc     audio_periph$ddr_reg_b
+        inc     audio_periph$ddr_reg_b                  ; increase value
         jmp     L15D0
-
-
+;
 L15CD:
-        dec     audio_periph$ddr_reg_b
-
-
+        dec     audio_periph$ddr_reg_b                  ; decrease value
 L15D0:
-        lda     audio_periph$ddr_reg_b
+        lda     audio_periph$ddr_reg_b                  ; update CPU leds with value
         sta     U19_PORTB
         rts
-
-
-L15D7:
-        lda     0x63
+;
+;       Measure the AGC mic level in the background
+;       Average of 8 samples, 1 per second, averaged with the previous level
+;
+AGCMICRD:
+        lda     AGC_STATE                               ; measurement started?
         bne     L15F0
         lda     #0x7F
-        sta     0x63
-        jsr     L1859
+        sta     AGC_STATE                               ; start: measuring
+        jsr     AUDIO_OFF                               ; audio off while measuring
         lda     #0x0A
-        sta     0x51
-        lda     0x5E
-        sta     0x5F
+        sta     TIMER_100MS_C                           ; 1 second per sample
+        lda     AGC_LEVEL
+        sta     AGC_LAST                                ; keep the previous level
         lda     #0x00
-        sta     0x61
-        sta     0x60
-
-
+        sta     AGC_ACCUM                               ; init agc accumulator
+        sta     AGC_SAMPLES                             ; init agc sample counter
 L15F0:
-        lda     0x51
-        bne     L1610
+        lda     TIMER_100MS_C
+        bne     L1610                                   ; 1 second yet?
         lda     #0x0A
-        sta     0x51
-        lda     0x60
-        cmp     #0x08
-        beq     L1611
-        inc     0x60
+        sta     TIMER_100MS_C
+        lda     AGC_SAMPLES
+        cmp     #0x08                                   ; 8 samples?
+        beq     L1611                                   ; yes - jump to final calculation
+        inc     AGC_SAMPLES                             ; increment the sample counter
         ldx     #0x09
         sec
-        lda     audio_periph$ddr_reg_a
-
-
+        lda     audio_periph$ddr_reg_a                  ; read the agc mic level
 L1606:
-        rol
+        rol     a
         dex
         bcc     L1606
         clc
-        txa
-        adc     0x61
-        sta     0x61
-
-
+        txa                                             ; 8=high bit7, 0=no high bits
+        adc     AGC_ACCUM                               ; add it into AGC_ACCUM (do this 8 times)
+        sta     AGC_ACCUM
 L1610:
         rts
-
-
+;
 L1611:
-        lsr     0x61
-        lsr     0x61
-        lsr     0x61
-        lda     0x61
+        lsr     AGC_ACCUM                               ; divide by 8 (average of 8 samples)
+        lsr     AGC_ACCUM
+        lsr     AGC_ACCUM
+        lda     AGC_ACCUM
         clc
-        adc     0x5F
-        lsr
-        sta     0x5E
+        adc     AGC_LAST
+        lsr     a                                       ; average with the previous level
+        sta     AGC_LEVEL                               ; store agc value in AGC_LEVEL
         lda     #0x00
-        sta     0x61
-        sta     0x60
+        sta     AGC_ACCUM
+        sta     AGC_SAMPLES
         lda     #0xFF
-        sta     0x63
-        jmp     L184E
-
-
-X162C:
-        .byte   0x03,0x04,0x06,0x08,0x10,0x16,0x20,0x2D,0x40,0x5A,0x80,0xBF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF
-
-L163D:
+        sta     AGC_STATE                               ; measurement done
+        jmp     AUDIO_IDLE                              ; background audio back on
+;
+;   AGC table
+;
+AGCTABLE:
+        .db     0x03, 0x04, 0x06, 0x08
+        .db     0x10, 0x16, 0x20, 0x2D
+        .db     0x40, 0x5A, 0x80, 0xBF
+        .db     0xFF, 0xFF, 0xFF, 0xFF
+        .db     0xFF
+;
+;       Init boards
+;
+INITBRDS:
         ldx     #0x00
-
-
-L163F:
+NEXTBRD:
         lda     #0x30
-        sta     0x81,x
-        sta     0x83,x
+        sta     board_1_control_reg_a,x                 ; boardX CA2 low, DDR select
+        sta     board_1_control_reg_b,x                 ; boardX CB2 low, DDR select
         lda     #0xFF
-        sta     0x80,x
-        sta     0x82,x
+        sta     board_1_periph$ddr_reg_a,x              ; all A pins to outputs
+        sta     board_1_periph$ddr_reg_b,x              ; all B pins to outputs
         lda     #0x34
-        sta     0x81,x
-        sta     0x83,x
+        sta     board_1_control_reg_a,x                 ; A peripheral selected
+        sta     board_1_control_reg_b,x                 ; B peripheral selected
         lda     #0x00
-        sta     0x80,x
-        sta     0x82,x
+        sta     board_1_periph$ddr_reg_a,x              ; A solenoids off
+        sta     board_1_periph$ddr_reg_b,x              ; B solenoids off
         inx
         inx
         inx
         inx
-        cpx     #0x20
-        bcc     L163F
+        cpx     #0x20                                   ; do for boards 1-8
+        bcc     NEXTBRD
         lda     #0x24
-        sta     0x64
+        sta     CURR_CHANNEL                            ; no channel selected (0x24 is ignored)
         lda     #0x00
-        sta     0x67
-        sta     0x69
-        sta     0x6A
-        lda     transport_periph$ddr_reg_a
+        sta     CURR_PORT+1                             ; high byte of the port pointer
+        sta     BLINK_5B                                ; clear the board 5B shadow
+        sta     PULSE_6A                                ; clear the board 6A shadow
+        lda     transport_periph$ddr_reg_a              ; Clear Transport Byte flag
         ldy     #0x00
         rts
-
-
-L1671:
+;
+;       Listen to the satellite for 0.2s: UART_RESULT = 1 for "M1", 2 for "M2"
+;
+UARTRECV:
         lda     #0x00
-        sta     0x33
+        sta     UART_RBYTE                              ; clear UART receive state
         lda     #0x02
-        sta     0x4F
-
-
+        sta     TIMER_100MS_A                           ; listen for 0.2 secs
 L1679:
-        lda     UART_02
-        and     #0x05
+        lda     UART_02                                 ; read 6850 status
+        and     #0x05                                   ; status: bit 0 = RDRF (rcv data), bit 2 = DCD
         beq     L169F
-        lda     0x33
+        lda     UART_RBYTE
         bne     L1690
         lda     UART_01
-        cmp     #0x4D                                   ; 'M' - command?
+        cmp     #'M                                     ; 'M' - 1st byte of a status?
         bne     L169F
-        inc     0x33
+        inc     UART_RBYTE
         jmp     L169F
-
-
+;
 L1690:
         lda     #0x00
-        sta     0x33
+        sta     UART_RBYTE
         lda     UART_01
-        cmp     #0x31
+        cmp     #'1                                     ; '1' - "M1" = satellite playing
         beq     L16AB
-        cmp     #0x32
+        cmp     #'2                                     ; '2' - "M2" = satellite waiting
         beq     L16AF
-
-
 L169F:
-        jsr     L18DD
-        lda     0x4F
+        jsr     AUPDATE                                 ; run animations
+        lda     TIMER_100MS_A
         bne     L1679
-        lda     #0x00
-
-
+        lda     #0x00                                   ; no status received
 L16A8:
-        sta     0x32
+        sta     UART_RESULT                             ; UART_RESULT = 0, 1 or 2
         rts
-
-
+;
 L16AB:
         lda     #0x01
         bne     L16A8
-
-
 L16AF:
         lda     #0x02
         bne     L16A8
-
-
-L16B3:
+;
+;       Send "S" + A to the satellite, 4 times
+;
+UARTSEND:
         pha
         lda     #0x02
-        sta     0x4F
+        sta     TIMER_100MS_A                           ; 0.2s timeout
         lda     #0x04
-        sta     0x30
+        sta     UART_CNT                                ; send 4 times
         pla
-
-
 L16BD:
         pha
-        jsr     L18DD
-        lda     #0x53
-        jsr     L16CF
+        jsr     AUPDATE                                 ; run animations
+        lda     #'S
+        jsr     UARTPUTC
         pla
-        jsr     L16CF
-        dec     0x30
+        jsr     UARTPUTC                                ; then the parameter
+        dec     UART_CNT
         bne     L16BD
         rts
-
-
-L16CF:
+;
+UARTPUTC:
         pha
-
-
 L16D0:
-        jsr     L18DD
-        lda     0x4F
-        beq     L16DE
-        lda     UART_02
-        and     #0x02
+        jsr     AUPDATE                                 ; run animations
+        lda     TIMER_100MS_A
+        beq     L16DE                                   ; timed out, send anyway
+        lda     UART_02                                 ; read 6850 status
+        and     #0x02                                   ; status bit 1 = TDRE (transmit data register empty)
         beq     L16D0
-
-
 L16DE:
         pla
-        sta     UART_01
+        sta     UART_01                                 ; send it
         rts
-
-
-L16E3:
-        lda     #0x80
-        jsr     L1530
-        jsr     L1530
-
-
+;
+;       Play a show
+;
+PLAYTRK:
+        lda     #TAPEMODE_PLAY
+        jsr     TAPECMD                                 ; PLAY tape
+        jsr     TAPECMD                                 ; PLAY tape
 L16EB:
-        lda     transport_control_reg_a
-        asl
+        lda     transport_control_reg_a                 ; Wait for '$' (0x24), the track header
+        asl     a
         bcc     L16EB
-        lda     transport_periph$ddr_reg_a
+        lda     transport_periph$ddr_reg_a              ; Read Transport Byte
         and     #0x7F
-        cmp     #0x24
+        cmp     #'$
         bne     L16EB
-
-
 L16FA:
-        lda     transport_control_reg_a
-        asl
+        lda     transport_control_reg_a                 ; eat any additional '$' received
+        asl     a
         bcc     L16FA
-        lda     transport_periph$ddr_reg_a
+        lda     transport_periph$ddr_reg_a              ; Read Transport Byte
         and     #0x7F
-        cmp     #0x24
+        cmp     #'$
         beq     L16FA
-        and     #0x3F
-        cmp     0x56
-        beq     L1712
-        jmp     L1066
-
-
-L1712:
-        jsr     L163D
-        jsr     L1843
+        and     #0x3F                                   ; ('A'-'Z')(0x41-0x5A) -> (0x01-0x1A)(1-26)
+        cmp     SEEK_TRK                                ; is it the track we want?
+        beq     STARTSHOW
+        jmp     RESET                                   ; no, start over
+;
+STARTSHOW:
+        jsr     INITBRDS                                ; init the boards
+        jsr     AUDIO_SHOW                              ; tape audio on
         lda     #0x41
-        sta     0x92
-
-
-L171C:
-        lda     transport_control_reg_a
-        asl
+        sta     board_5_periph$ddr_reg_b                ; board 5 PB6+PB0 on (show running)
+PLAYLOOP:
+        lda     transport_control_reg_a                 ; Wait for Transport Byte
+        asl     a
         bcc     L1733
-        lda     transport_periph$ddr_reg_a
+        lda     transport_periph$ddr_reg_a              ; Read Transport Byte
         and     #0x7F
-        sta     0x65
+        sta     TAPE_BYTE                               ; store byte in TAPE_BYTE
         cmp     #0x22
-        bcc     L171C
+        bcc     PLAYLOOP                                ; ignore if < 0x22
         cmp     #0x40
-        bcs     L1736
-        sta     0x64
-
-
+        bcs     CMDDISP                                 ; jump if >= 0x40
+        sta     CURR_CHANNEL                            ; it is a new channel (0x22-0x3F)
 L1733:
-        jmp     L17BE
-
-
-L1736:
-        lda     0x64
+        jmp     PLAYCHK                                 ; check for 1ms tick
+;
+;       Command letter received - call the handler for the current channel
+;
+CMDDISP:
+        lda     CURR_CHANNEL                            ; command letter (0x40-0x7F): use the current channel
         and     #0x7E
         sec
         sbc     #0x22
-        tax
-        lda     X1D37,x
-        sta     0x6C
-        lda     X1D38,x
-        sta     0x6D
-        jsr     L174E
-        jmp     L171C
-
-
-L174E:
-        jmp     [0x006C]
-
-
-L1751:
-        lda     0x64
-
-
-L1753:
+        tax                                             ; x = (CURR_CHANNEL & 0x7E) - 0x22
+        lda     CHNLTBL,x                               ; look up its handler
+        sta     CHNL_VEC
+        lda     CHNLTBL+1,x
+        sta     CHNL_VEC+1
+        jsr     CHNLJMP                                 ; call the channel handler
+        jmp     PLAYLOOP
+;
+CHNLJMP:
+        jmp     [CHNL_VEC]                              ; INFO: indirect jump
+;
+;       Process the command letter in TAPE_BYTE for the channel in CURR_CHANNEL
+;       (or, at PROCCMDA, for the channel row in A)
+;       Looks the letter up in the channel's 8 CMDTBL entries to get a bit,
+;       then sets/clears that bit at [CURR_PORT] per CURR_CHANNEL bit 0
+;       Returns carry set if found, carry clear if not
+;       Handles 0x26/0x27, 0x32/0x33, 0x3E/0x3F
+;
+PROCCMD:
+        lda     CURR_CHANNEL                            ; read the current channel byte
+PROCCMDA:
         sec
-        sbc     #0x26
-        lsr
-        tay
-        lda     X1D56,y
-        sta     0x66
+        sbc     #0x26                                   ; row = (channel - 0x26) / 2
+        lsr     a
+        tay                                             ; y = row
+        lda     PORTTBL,y
+        sta     CURR_PORT                               ; port address for this row, from PORTTBL
         tya
-        asl
-        asl
-        asl
-        tay
+        asl     a
+        asl     a
+        asl     a
+        tay                                             ; y = row * 8 (offset into CMDTBL)
         lda     #0x01
-        sta     0x68
-        lda     0x65
-
-
+        sta     SOL_MASK                                ; start with bit 0 in SOL_MASK
+        lda     TAPE_BYTE                               ; get the command letter
 L1768:
-        cmp     X1DA8,y
-        beq     L1774
+        cmp     CMDTBL,y                                ; find it in this channel's 8 letters
+        beq     SETSOL
         iny
-        asl     0x68
+        asl     SOL_MASK                                ; now SOL_MASK has the right bit
         bcc     L1768
-        clc
+        clc                                             ; code not found, return
         rts
-
-
-L1774:
-        ldy     #0x00
-        lda     0x64
-        lsr
-        lda     0x68
-        bcs     L1785
+;
+SETSOL:
+        ldy     #0x00                                   ; code found
+        lda     CURR_CHANNEL                            ; channel byte
+        lsr     a                                       ; get bottom bit on/off into carry
+        lda     SOL_MASK                                ; get bitmask
+        bcs     L1785                                   ; if on, jump ahead
         eor     #0xFF
-        and     [0x66],y
-
-
+        and     [CURR_PORT],y                           ; off: clear the bit
 L1781:
-        sta     [0x66],y
-        sec
+        sta     [CURR_PORT],y                           ; set bit in [CURR_PORT]
+        sec                                             ; code found
         rts
-
-
+;
 L1785:
-        ora     [0x66],y
+        ora     [CURR_PORT],y                           ; on: set the bit
         jmp     L1781
-        jsr     L1751
+;
+;       Like PROCCMD, but if the letter is not found, try the row for channel 0x28 (board 6B)
+;
+CHNL_3A:
+        jsr     PROCCMD
         bcc     L1790
         rts
-
-
+;
 L1790:
         lda     #0x28
-        jmp     L1753
-        lda     0x65
+        jmp     PROCCMDA
+;
+;       Channel 0x22/0x23 - extended codes, one bit each
+;
+CHNL_22:
+        lda     TAPE_BYTE
         cmp     #0x40
-        bcc     L17B1
+        bcc     L17B1                                   ; < 0x40, ignore
         cmp     #0x60
-        bcs     L17B1
+        bcs     L17B1                                   ; >= 0x60, ignore
         sec
-        sbc     #0x40
-        asl
+        sbc     #0x40                                   ; range is 0x00 to 0x1f now
+        asl     a
         tay
-        lda     X1D66,y
-        sta     0x66
-        lda     X1D67,y
-        sta     0x68
-        jmp     L1774
-
-
+        lda     EXTTBL,y                                ; port address from EXTTBL
+        sta     CURR_PORT
+        lda     EXTTBL+1,y                              ; bit mask from EXTTBL
+        sta     SOL_MASK
+        jmp     SETSOL                                  ; set or clear it
+;
 L17B1:
         rts
-        jsr     L1751
+;
+;       Like PROCCMD, but if the letter is not found, try the row for channel 0x30 (board 5B flash)
+;
+CHNL_2A:
+        jsr     PROCCMD
         bcs     L17BC
         lda     #0x30
-        jsr     L1753
-
-
+        jsr     PROCCMDA
 L17BC:
         rts
+;
+CHNL_38:
         rts
-
-
-L17BE:
-        lda     U18_edge_detect_control_DI_pos
-        bmi     L17C6
-        jmp     L171C
-
-
-L17C6:
-        jsr     L15A4
+;
+;       Housekeeping during the show (every 1ms tick)
+;
+PLAYCHK:
+        lda     U18_edge_detect_control_DI_pos          ; 6532 interrupt flags: bit 7 = timer
+        bmi     PLAYTICK                                ; polled-timer leftover, see notes
+        jmp     PLAYLOOP
+;
+PLAYTICK:
+        jsr     AGCUPD
         lda     transport_periph$ddr_reg_b
-        lsr
+        lsr     a                                       ; carrier (PB0)?
         bcc     L17D3
         lda     #0x06
-        sta     0x4B
-
-
+        sta     TIMER_1MS_A                             ; carrier: restart 6 msec timeout
 L17D3:
-        lda     0x4B
-        beq     L17DE
-        lda     U18_PORTA
-        and     #0x40
-        bne     L17EC
-
-
-L17DE:
-        jsr     L163D
-        jsr     L18A0
-        jsr     L1859
+        lda     TIMER_1MS_A
+        beq     ENDSHOW                                 ; carrier lost: show is over
+        lda     U18_PORTA                               ; read buttons, active low
+        and     #0x40                                   ; SKIP button pushed?
+        bne     PULSE6A                                 ; if not, jump ahead
+ENDSHOW:
+        jsr     INITBRDS                                ; End of show: init the boards
+        jsr     AUTOINIT                                ; restart animations
+        jsr     AUDIO_OFF                               ; audio off
         lda     #0x00
-        sta     0x63
+        sta     AGC_STATE                               ; measure the mic again
         rts
-
-
-L17EC:
-        lda     0x6A
+;
+;       Pulse board 6A bit 2: 17ms on / 43ms off, 10s max
+;
+PULSE6A:
+        lda     PULSE_6A
         tax
-        and     #0x04
+        and     #0x04                                   ; bit 2 commanded on?
         beq     L1803
-        lda     0x4C
-        cmp     #0x2B
+        lda     TIMER_1MS_B
+        cmp     #0x2B                                   ; first 17 ms of the period: leave it
         bcs     L180E
-        cmp     #0x00
+        cmp     #0x00                                   ; end of 60 ms period: restart
         beq     L1807
-        txa
+        txa                                             ; rest of the period: bit 2 off
         and     #0xFB
         jmp     L180C
-
-
+;
 L1803:
-        lda     #0x64
-        sta     0x4F
-
-
+        lda     #0x64                                   ; bit 2 off: re-arm the 10 s limit
+        sta     TIMER_100MS_A
 L1807:
-        lda     #0x3C
-        sta     0x4C
+        lda     #0x3C                                   ; 60 ms period
+        sta     TIMER_1MS_B
         txa
-
-
 L180C:
-        sta     0x94
-
-
+        sta     board_6_periph$ddr_reg_a                ; output to board 6A
 L180E:
-        lda     0x6A
+        lda     PULSE_6A
         and     #0x04
-        beq     L181E
-        lda     0x4F
-        bne     L181E
-        lda     0x6A
+        beq     BLINK5B
+        lda     TIMER_100MS_A
+        bne     BLINK5B                                 ; on for 10 secs?
+        lda     PULSE_6A
         and     #0xFB
-        sta     0x6A
-
-
-L181E:
-        lda     0x69
-        and     #0x3E
-        sta     0x68
+        sta     PULSE_6A                                ; yes, turn bit 2 off
+;
+;       Flash board 5B bits 1-5: 0.6s on / 0.6s off
+;
+BLINK5B:
+        lda     BLINK_5B
+        and     #0x3E                                   ; bits to flash
+        sta     SOL_MASK
         bne     L182A
-
-
 L1826:
-        lda     #0x0C
-        sta     0x50
-
-
+        lda     #0x0C                                   ; 1.2 sec period
+        sta     TIMER_100MS_B
 L182A:
-        lda     0x50
+        lda     TIMER_100MS_B
         cmp     #0x07
-        bcs     L1838
+        bcs     L1838                                   ; first 0.6 sec: on
         cmp     #0x00
-        beq     L1826
+        beq     L1826                                   ; end of period: restart
         lda     #0x00
-        sta     0x68
-
-
+        sta     SOL_MASK                                ; last 0.6 sec: off
 L1838:
-        lda     0x92
-        and     #0xC1
-        ora     0x68
-        sta     0x92
-        jmp     L171C
-
-
-L1843:
-        lda     #0x34
+        lda     board_5_periph$ddr_reg_b
+        and     #0xC1                                   ; keep bits 0, 6 and 7
+        ora     SOL_MASK
+        sta     board_5_periph$ddr_reg_b                ; output to board 5B
+        jmp     PLAYLOOP
+;
+;       Audio modes
+;       X = audio CRA, Y = audio CRB, A = boards 1-6 port B, stacked = boards 1-6 CRB
+;
+AUDIO_SHOW:
+        lda     #0x34                                   ; boards 1-6 CB2 low
         pha
-        lda     #0x40
-        ldy     #0x34
-        ldx     #0x3C
-        bne     L1862
-
-
-L184E:
-        lda     #0x34
+        lda     #0x40                                   ; boards 1-6 PB6 on
+        ldy     #0x34                                   ; CB2 low - Enable Tape Audio
+        ldx     #0x3C                                   ; CA2 high - Disable BG Audio
+        bne     AUDIO_SET
+AUDIO_IDLE:
+        lda     #0x34                                   ; boards 1-6 CB2 low
         pha
-        lda     #0x00
-        ldy     #0x3C
-        ldx     #0x34
-        bne     L1862
-
-
-L1859:
-        lda     #0x3C
+        lda     #0x00                                   ; boards 1-6 port B off
+        ldy     #0x3C                                   ; CB2 high - Disable Tape Audio
+        ldx     #0x34                                   ; CA2 low - Enable BG Audio
+        bne     AUDIO_SET
+AUDIO_OFF:
+        lda     #0x3C                                   ; boards 1-6 CB2 high
         pha
-        lda     #0x00
-        ldy     #0x3C
-        ldx     #0x3C
-
-
-L1862:
+        lda     #0x00                                   ; boards 1-6 port B off
+        ldy     #0x3C                                   ; CB2 high - Disable Tape Audio
+        ldx     #0x3C                                   ; CA2 high - Disable BG Audio
+AUDIO_SET:
         stx     audio_control_reg_a
         sty     audio_control_reg_b
         ldx     #0x00
-        jsr     L1874
+        jsr     SETBRDB                                 ; boards 1-6 port B = A
         pla
         ldx     #0x01
-        jsr     L1874
+        jsr     SETBRDB                                 ; boards 1-6 control B = stacked value
         rts
-
-
-L1874:
-        sta     0x82,x
+;
+SETBRDB:
+        sta     board_1_periph$ddr_reg_b,x
         inx
         inx
         inx
         inx
-        cpx     #0x17
-        bcc     L1874
+        cpx     #0x17                                   ; boards 1-6
+        bcc     SETBRDB
         rts
-        jsr     L1751
+;
+;       Like PROCCMD, but if the letter is not found, try the row for channel 0x2C (board 3B)
+;
+CHNL_34:
+        jsr     PROCCMD
         bcc     L1885
         rts
-
-
+;
 L1885:
         lda     #0x2C
-        jmp     L1753
-        jsr     L1751
+        jmp     PROCCMDA
+;
+;       Like PROCCMD, but if the letter is not found, try the row for channel 0x2E (board 4B)
+;
+CHNL_3C:
+        jsr     PROCCMD
         bcc     L1890
         rts
-
-
+;
 L1890:
         lda     #0x2E
-        jmp     L1753
-        jsr     L1751
+        jmp     PROCCMDA
+;
+;       Like PROCCMD, but if the letter is not found, try the row for channel 0x40 (board 2B)
+;
+CHNL_36:
+        jsr     PROCCMD
         bcc     L189B
         rts
-
-
+;
 L189B:
         lda     #0x40
-        jmp     L1753
-
-
-L18A0:
-        lda     #0xFA
-        sta     0x3E
-        lda     #0xE6
-        sta     0x3F
-        lda     #0xD2
-        sta     0x40
-        lda     #0xBE
-        sta     0x41
-        lda     #0xAA
-        sta     0x42
-        lda     #0xD3
-        sta     0x38
-        lda     #0x19
-        sta     0x39
-        lda     #0xA5
-        sta     0x34
-        lda     #0x1A
-        sta     0x35
-        lda     #0x5D
-        sta     0x36
-        lda     #0x1B
-        sta     0x37
-        lda     #0xEF
-        sta     0x3A
-        lda     #0x1B
-        sta     0x3B
-        lda     #0xA9
-        sta     0x3C
-        lda     #0x1C
-        sta     0x3D
+        jmp     PROCCMDA
+;
+;       Init the animation tables and timers
+;
+AUTOINIT:
+        lda     #0xFA                                   ; board 1 timer: 25.0 secs
+        sta     ATIMER_B1
+        lda     #0xE6                                   ; board 2 timer: 23.0 secs
+        sta     ATIMER_B2
+        lda     #0xD2                                   ; board 5 timer: 21.0 secs
+        sta     ATIMER_B5
+        lda     #0xBE                                   ; board 4 timer: 19.0 secs
+        sta     ATIMER_B4
+        lda     #0xAA                                   ; board 3 timer: 17.0 secs
+        sta     ATIMER_B3
+        lda     #<ATABLE_B1
+        sta     APTR_B1
+        lda     #>ATABLE_B1
+        sta     APTR_B1+1
+        lda     #<ATABLE_B2
+        sta     APTR_B2
+        lda     #>ATABLE_B2
+        sta     APTR_B2+1
+        lda     #<ATABLE_B5
+        sta     APTR_B5
+        lda     #>ATABLE_B5
+        sta     APTR_B5+1
+        lda     #<ATABLE_B4
+        sta     APTR_B4
+        lda     #>ATABLE_B4
+        sta     APTR_B4+1
+        lda     #<ATABLE_B3
+        sta     APTR_B3
+        lda     #>ATABLE_B3
+        sta     APTR_B3+1
         rts
-
-
-L18DD:
-        jsr     L18ED
-        jsr     L191B
-        jsr     L1949
-        jsr     L1977
-        jsr     L19A5
+;
+;       Run the animations
+;       Tables are (time, value) pairs, time in 0.1s counting down, 0xFF = end
+;
+AUPDATE:
+        jsr     AUPD_B1                                 ; animate board 1
+        jsr     AUPD_B2                                 ; animate board 2
+        jsr     AUPD_B5                                 ; animate board 5
+        jsr     AUPD_B4                                 ; animate board 4
+        jsr     AUPD_B3                                 ; animate board 3
         rts
-
-
-L18ED:
+;
+AUPD_B1:
         ldy     #0x00
-        lda     [0x38],y
-        cmp     #0xFF
+        lda     [APTR_B1],y                             ; time of the next step
+        cmp     #0xFF                                   ; end of table?
         beq     L190C
-        cmp     0x3E
-        bne     L190B
+        cmp     ATIMER_B1                               ; time reached?
+        bne     L190B                                   ; not yet
         iny
-        lda     [0x38],y
-        sta     0x80
-        clc
-        lda     0x38
+        lda     [APTR_B1],y                             ; value
+        sta     board_1_periph$ddr_reg_a                ; output to board 1A
+        clc                                             ; advance to the next step
+        lda     APTR_B1
         adc     #0x02
-        sta     0x38
-        lda     0x39
+        sta     APTR_B1
+        lda     APTR_B1+1
         adc     #0x00
-        sta     0x39
-
-
+        sta     APTR_B1+1
 L190B:
         rts
-
-
+;
 L190C:
-        lda     #0xD3
-        sta     0x38
-        lda     #0x19
-        sta     0x39
-        lda     #0xFA
-        sta     0x3E
+        lda     #<ATABLE_B1                             ; end of table: start over
+        sta     APTR_B1
+        lda     #>ATABLE_B1
+        sta     APTR_B1+1
+        lda     #0xFA                                   ; 25.0 secs
+        sta     ATIMER_B1
         jmp     L190B
-
-
-L191B:
+;
+AUPD_B2:
         ldy     #0x00
-        lda     [0x34],y
-        cmp     #0xFF
+        lda     [APTR_B2],y                             ; time of the next step
+        cmp     #0xFF                                   ; end of table?
         beq     L193A
-        cmp     0x3F
-        bne     L1939
+        cmp     ATIMER_B2                               ; time reached?
+        bne     L1939                                   ; not yet
         iny
-        lda     [0x34],y
-        sta     0x84
-        clc
-        lda     0x34
+        lda     [APTR_B2],y                             ; value
+        sta     board_2_periph$ddr_reg_a                ; output to board 2A
+        clc                                             ; advance to the next step
+        lda     APTR_B2
         adc     #0x02
-        sta     0x34
-        lda     0x35
+        sta     APTR_B2
+        lda     APTR_B2+1
         adc     #0x00
-        sta     0x35
-
-
+        sta     APTR_B2+1
 L1939:
         rts
-
-
+;
 L193A:
-        lda     #0xA5
-        sta     0x34
-        lda     #0x1A
-        sta     0x35
-        lda     #0xE6
-        sta     0x3F
+        lda     #<ATABLE_B2                             ; end of table: start over
+        sta     APTR_B2
+        lda     #>ATABLE_B2
+        sta     APTR_B2+1
+        lda     #0xE6                                   ; 23.0 secs
+        sta     ATIMER_B2
         jmp     L1939
-
-
-L1949:
+;
+AUPD_B5:
         ldy     #0x00
-        lda     [0x36],y
-        cmp     #0xFF
+        lda     [APTR_B5],y                             ; time of the next step
+        cmp     #0xFF                                   ; end of table?
         beq     L1968
-        cmp     0x40
-        bne     L1967
+        cmp     ATIMER_B5                               ; time reached?
+        bne     L1967                                   ; not yet
         iny
-        lda     [0x36],y
-        sta     0x90
-        clc
-        lda     0x36
+        lda     [APTR_B5],y                             ; value
+        sta     board_5_periph$ddr_reg_a                ; output to board 5A
+        clc                                             ; advance to the next step
+        lda     APTR_B5
         adc     #0x02
-        sta     0x36
-        lda     0x37
+        sta     APTR_B5
+        lda     APTR_B5+1
         adc     #0x00
-        sta     0x37
-
-
+        sta     APTR_B5+1
 L1967:
         rts
-
-
+;
 L1968:
-        lda     #0x5D
-        sta     0x36
-        lda     #0x1B
-        sta     0x37
-        lda     #0xD2
-        sta     0x40
+        lda     #<ATABLE_B5                             ; end of table: start over
+        sta     APTR_B5
+        lda     #>ATABLE_B5
+        sta     APTR_B5+1
+        lda     #0xD2                                   ; 21.0 secs
+        sta     ATIMER_B5
         jmp     L1967
-
-
-L1977:
+;
+AUPD_B4:
         ldy     #0x00
-        lda     [0x3A],y
-        cmp     #0xFF
+        lda     [APTR_B4],y                             ; time of the next step
+        cmp     #0xFF                                   ; end of table?
         beq     L1996
-        cmp     0x41
-        bne     L1995
+        cmp     ATIMER_B4                               ; time reached?
+        bne     L1995                                   ; not yet
         iny
-        lda     [0x3A],y
-        sta     0x8C
-        clc
-        lda     0x3A
+        lda     [APTR_B4],y                             ; value
+        sta     board_4_periph$ddr_reg_a                ; output to board 4A
+        clc                                             ; advance to the next step
+        lda     APTR_B4
         adc     #0x02
-        sta     0x3A
-        lda     0x3B
+        sta     APTR_B4
+        lda     APTR_B4+1
         adc     #0x00
-        sta     0x3B
-
-
+        sta     APTR_B4+1
 L1995:
         rts
-
-
+;
 L1996:
-        lda     #0xEF
-        sta     0x3A
-        lda     #0x1B
-        sta     0x3B
-        lda     #0xBE
-        sta     0x41
+        lda     #<ATABLE_B4                             ; end of table: start over
+        sta     APTR_B4
+        lda     #>ATABLE_B4
+        sta     APTR_B4+1
+        lda     #0xBE                                   ; 19.0 secs
+        sta     ATIMER_B4
         jmp     L1995
-
-
-L19A5:
+;
+AUPD_B3:
         ldy     #0x00
-        lda     [0x3C],y
-        cmp     #0xFF
+        lda     [APTR_B3],y                             ; time of the next step
+        cmp     #0xFF                                   ; end of table?
         beq     L19C4
-        cmp     0x42
-        bne     L19C3
+        cmp     ATIMER_B3                               ; time reached?
+        bne     L19C3                                   ; not yet
         iny
-        lda     [0x3C],y
-        sta     0x88
-        clc
-        lda     0x3C
+        lda     [APTR_B3],y                             ; value
+        sta     board_3_periph$ddr_reg_a                ; output to board 3A
+        clc                                             ; advance to the next step
+        lda     APTR_B3
         adc     #0x02
-        sta     0x3C
-        lda     0x3D
+        sta     APTR_B3
+        lda     APTR_B3+1
         adc     #0x00
-        sta     0x3D
-
-
+        sta     APTR_B3+1
 L19C3:
         rts
-
-
+;
 L19C4:
-        lda     #0xA9
-        sta     0x3C
-        lda     #0x1C
-        sta     0x3D
-        lda     #0xAA
-        sta     0x42
+        lda     #<ATABLE_B3                             ; end of table: start over
+        sta     APTR_B3
+        lda     #>ATABLE_B3
+        sta     APTR_B3+1
+        lda     #0xAA                                   ; 17.0 secs
+        sta     ATIMER_B3
         jmp     L19C3
-
-X19D3:
-        .byte   0xFA,0x20,0xFA,0x20,0xF6,0x22,0xF5,0x20,0xF5,0x20,0xF3,0x22,0xF2,0x20,0xE5,0x22
-        .byte   0xE5,0x22,0xE2,0x20,0xD2,0x20,0xBE,0x00,0xBC,0x22,0xBB,0x30,0xB9,0x32,0xB9,0x32
-        .byte   0xB7,0x30,0xB6,0x32,0xB5,0x30,0xB4,0x32,0xB4,0x32,0xB3,0x20,0xB3,0x20,0xB1,0xA0
-        .byte   0xB1,0xA0,0xB0,0xA2,0xAF,0xA0,0xAF,0xA6,0xAE,0xA0,0xAE,0xA6,0xAD,0xA4,0xAC,0xA0
-        .byte   0xAC,0xA0,0xAB,0xA0,0xAA,0xA0,0xAA,0xA0,0xA2,0x80,0xA0,0xA0,0xA0,0xA0,0x8D,0x80
-        .byte   0x8A,0xA0,0x7E,0x80,0x7B,0xA0,0x79,0xA4,0x78,0xA0,0x77,0xA4,0x76,0xA0,0x75,0xA4
-        .byte   0x74,0xA0,0x73,0xA4,0x72,0xA0,0x71,0xA4,0x70,0xA0,0x6F,0xA4,0x6E,0xA0,0x6D,0xA4
-        .byte   0x6C,0xA0,0x69,0x80,0x69,0x80,0x67,0xA0,0x5E,0x20,0x58,0x24,0x57,0x20,0x57,0x20
-        .byte   0x56,0x24,0x55,0x20,0x54,0x24,0x54,0x24,0x53,0x20,0x52,0x24,0x52,0x24,0x50,0x20
-        .byte   0x4F,0x24,0x4E,0x20,0x4D,0x24,0x4C,0x20,0x4C,0x20,0x4B,0x24,0x4A,0x20,0x49,0x20
-        .byte   0x49,0x00,0x48,0x20,0x47,0x20,0x47,0x20,0x46,0x20,0x45,0x24,0x45,0x24,0x44,0x20
-        .byte   0x42,0x20,0x42,0x20,0x37,0x04,0x35,0x20,0x2E,0x04,0x2E,0x04,0x2D,0x20,0x23,0x24
-        .byte   0x21,0x20,0x17,0x24,0x13,0x00,0x11,0x24,0x10,0x30,0x07,0x34,0x06,0x30,0x05,0x30
-        .byte   0xFF,0xFF,0xD7,0x22,0xD5,0x20,0xC9,0x22,0xC7,0x20,0xC4,0x24,0xC3,0x20,0xC2,0x24
-        .byte   0xC1,0x20,0xBF,0x24,0xBF,0x24,0xBE,0x20,0xBD,0x24,0xBC,0x20,0xBB,0x24,0xBA,0x20
-        .byte   0xB9,0x20,0xB8,0x24,0xB7,0x20,0xB4,0x00,0xB4,0x00,0xB2,0x20,0xA9,0x20,0xA3,0x20
-        .byte   0xA2,0x20,0xA1,0x20,0xA0,0x20,0xA0,0x20,0x9F,0x20,0x9F,0x20,0x9E,0x20,0x9D,0x24
-        .byte   0x9D,0x24,0x9B,0x20,0x9A,0x24,0x99,0x20,0x98,0x20,0x97,0x24,0x97,0x24,0x95,0x20
-        .byte   0x95,0x20,0x94,0x00,0x94,0x00,0x93,0x20,0x92,0x00,0x92,0x00,0x91,0x20,0x90,0x20
-        .byte   0x90,0x20,0x8F,0x20,0x8D,0x20,0x8D,0x20,0x81,0x00,0x7F,0x20,0x79,0x00,0x79,0x00
-        .byte   0x78,0x20,0x76,0x20,0x6B,0x00,0x69,0x20,0x5E,0x00,0x5C,0x20,0x5B,0x30,0x52,0x10
-        .byte   0x51,0x30,0x50,0x30,0x50,0x30,0x4F,0x20,0x4E,0x20,0x4E,0x20,0x4D,0x20,0x46,0xA0
-        .byte   0x45,0xA0,0x3D,0xA0,0x3D,0xA0,0x39,0x20,0x2A,0x00,0x28,0x20,0x1E,0x00,0x1C,0x22
-        .byte   0x1C,0x22,0x1B,0x20,0x1A,0x22,0x19,0x20,0x18,0x22,0x18,0x22,0x16,0x20,0x15,0x22
-        .byte   0x15,0x22,0x14,0xA0,0x13,0xA2,0x11,0xA0,0xFF,0xFF,0xCD,0x20,0xCC,0x20,0xCB,0x20
-        .byte   0xCB,0x20,0xCA,0x00,0xC9,0x20,0xC9,0x20,0xC8,0x20,0xC1,0xA0,0xC0,0xA0,0xB8,0xA0
-        .byte   0xB8,0x20,0xB4,0x20,0xA6,0x00,0xA4,0x20,0x99,0x00,0x97,0x22,0x97,0x22,0x96,0x20
-        .byte   0x95,0x22,0x94,0x20,0x93,0x22,0x93,0x22,0x91,0x20,0x90,0x20,0x90,0x20,0x8D,0xA0
-        .byte   0x8C,0xA0,0x7D,0xA2,0x7D,0xA2,0x7B,0xA0,0x7B,0xA0,0x79,0xA2,0x79,0xA2,0x77,0xA0
-        .byte   0x77,0xA0,0x76,0x80,0x75,0xA0,0x6E,0x20,0x67,0x24,0x66,0x20,0x65,0x24,0x64,0x20
-        .byte   0x63,0x24,0x63,0x24,0x61,0x20,0x60,0x24,0x5F,0x20,0x5E,0x20,0x5D,0x24,0x5C,0x20
-        .byte   0x5B,0x24,0x5A,0x20,0x59,0x24,0x58,0x20,0x56,0x20,0x55,0x04,0x54,0x00,0x53,0x24
-        .byte   0x52,0x20,0x52,0x20,0x4F,0x24,0x4F,0x24,0x4E,0x30,0x4D,0x30,0x47,0x10,0x45,0x30
-        .byte   0x35,0x30,0x33,0x10,0x31,0x30,0x31,0x30,0x1D,0x20,0xFF,0xFF,0xBE,0x00,0xBC,0x22
-        .byte   0xBB,0x30,0xB9,0x32,0xB7,0x30,0xB6,0x32,0xB5,0x30,0xB4,0x32,0xB4,0x32,0xB3,0x20
-        .byte   0xB3,0x20,0xB1,0xA0,0xB1,0xA0,0xB0,0xA2,0xAF,0xA0,0xAF,0xA6,0xAE,0xA0,0xAE,0xA6
-        .byte   0xAD,0xA4,0xAC,0xA0,0xAC,0xA0,0xAB,0xA0,0xAA,0xA0,0xAA,0xA0,0xA2,0x80,0xA0,0xA0
-        .byte   0xA0,0xA0,0x8D,0x80,0x8A,0xA0,0x7E,0x80,0x7B,0xA0,0x79,0xA4,0x78,0xA0,0x77,0xA4
-        .byte   0x76,0xA0,0x75,0xA4,0x74,0xA0,0x73,0xA4,0x72,0xA0,0x71,0xA4,0x70,0xA0,0x6F,0xA4
-        .byte   0x6E,0xA0,0x6D,0xA4,0x6C,0xA0,0x69,0x80,0x69,0x80,0x67,0xA0,0x5E,0x20,0x58,0x24
-        .byte   0x57,0x20,0x57,0x20,0x56,0x24,0x55,0x20,0x54,0x24,0x54,0x24,0x53,0x20,0x52,0x24
-        .byte   0x52,0x24,0x50,0x20,0x4F,0x24,0x4E,0x20,0x4D,0x24,0x4C,0x20,0x4C,0x20,0x4B,0x24
-        .byte   0x4A,0x20,0x49,0x20,0x49,0x00,0x48,0x20,0x47,0x20,0x47,0x20,0x46,0x20,0x45,0x24
-        .byte   0x45,0x24,0x44,0x20,0x42,0x20,0x42,0x20,0x37,0x04,0x35,0x20,0x2E,0x04,0x2E,0x04
-        .byte   0x2D,0x20,0x23,0x24,0x21,0x20,0x17,0x24,0x13,0x00,0x11,0x24,0x10,0x30,0x07,0x34
-        .byte   0x06,0x30,0x05,0x30,0xFF,0xFF,0xA9,0x20,0xA3,0x20,0xA2,0x20,0xA1,0x20,0xA0,0x20
-        .byte   0xA0,0x20,0x9F,0x20,0x9F,0x20,0x9E,0x20,0x9D,0x24,0x9D,0x24,0x9B,0x20,0x9A,0x24
-        .byte   0x99,0x20,0x98,0x20,0x97,0x24,0x97,0x24,0x95,0x20,0x95,0x20,0x94,0x00,0x94,0x00
-        .byte   0x93,0x20,0x92,0x00,0x92,0x00,0x91,0x20,0x90,0x20,0x90,0x20,0x8F,0x20,0x8D,0x20
-        .byte   0x8D,0x20,0x81,0x00,0x7F,0x20,0x79,0x00,0x79,0x00,0x78,0x20,0x76,0x20,0x6B,0x00
-        .byte   0x69,0x20,0x5E,0x00,0x5C,0x20,0x5B,0x30,0x52,0x10,0x51,0x30,0x50,0x30,0x50,0x30
-        .byte   0x4F,0x20,0x4E,0x20,0x4E,0x20,0x4D,0x20,0x46,0xA0,0x45,0xA0,0x3D,0xA0,0x3D,0xA0
-        .byte   0x39,0x20,0x2A,0x00,0x28,0x20,0x1E,0x00,0x1C,0x22,0x1C,0x22,0x1B,0x20,0x1A,0x22
-        .byte   0x19,0x20,0x18,0x22,0x18,0x22,0x16,0x20,0x15,0x22,0x15,0x22,0x14,0xA0,0x13,0xA2
-        .byte   0x11,0xA0,0xFF,0xFF
-
-X1D37:
-        .byte   0x95
-
-X1D38:
-        .byte   0x17,0x55,0x1D,0x51,0x17,0x55,0x1D,0xB2,0x17,0x55,0x1D,0x55,0x1D,0x55,0x1D,0x51
-        .byte   0x17,0x7F,0x18,0x95,0x18,0xBD,0x17,0x8A,0x17,0x8A,0x18,0x51,0x17,0x60
-
-X1D56:
-        .byte   0x6A,0x96,0x96,0x8A,0x8E,0x69,0x80,0x88,0x84,0x00,0x90,0x8C,0x82,0x86,0x00,0x00
-
-
-X1D66:
-        .byte   0x9C
-
-X1D67:
-        .byte   0x01,0x98,0x02,0x9C,0x08,0x9C,0x04,0x9C,0x10,0x98,0x04,0x98,0x08,0x9A,0x20,0x9A
-        .byte   0x40,0x9C,0x20,0x9C,0x40,0x9C,0x80,0x9A,0x01,0x9A,0x08,0x9A,0x10,0x98,0x40,0x98
-        .byte   0x80,0x9A,0x02,0x9A,0x04,0x98,0x10,0x98,0x20,0x9C,0x02,0x9E,0x01,0x9E,0x08,0x9E
-        .byte   0x02,0x98,0x01,0x00,0x80,0x9E,0x04,0x9E,0x10,0x9E,0x20,0x9E,0x40,0x92,0x01,0x00
-        .byte   0x00
-
-X1DA8:
-        .byte   0x46,0x45,0x48,0x41,0x4A,0x4C,0x49,0x42,0x00,0x00,0x00,0x5C,0x57,0x58,0x00,0x00
-        .byte   0x41,0x46,0x43,0x00,0x00,0x00,0x00,0x00,0x47,0x42,0x45,0x46,0x4A,0x4B,0x00,0x00
-        .byte   0x47,0x42,0x43,0x45,0x46,0x4A,0x00,0x00,0x00,0x4A,0x49,0x4D,0x4B,0x4C,0x00,0x00
-        .byte   0x41,0x55,0x43,0x50,0x49,0x4E,0x54,0x56,0x41,0x44,0x43,0x56,0x49,0x4E,0x48,0x54
-        .byte   0x41,0x48,0x47,0x50,0x49,0x4E,0x54,0x56,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
-        .byte   0x41,0x44,0x43,0x50,0x46,0x4E,0x4B,0x4C,0x41,0x48,0x4C,0x44,0x49,0x4E,0x54,0x56
-        .byte   0x41,0x44,0x43,0x50,0x49,0x42,0x00,0x00,0x42,0x43,0x44,0x45,0x46,0x4A,0x00,0x00
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
-        .byte   0xFF,0xFF
+;
+;       Animation tables: (time, value) pairs, 0xFF = end
+;
+ATABLE_B1:
+        .db     0xFA, 0x20
+        .db     0xFA, 0x20
+        .db     0xF6, 0x22
+        .db     0xF5, 0x20
+        .db     0xF5, 0x20
+        .db     0xF3, 0x22
+        .db     0xF2, 0x20
+        .db     0xE5, 0x22
+        .db     0xE5, 0x22
+        .db     0xE2, 0x20
+        .db     0xD2, 0x20
+        .db     0xBE, 0x00
+        .db     0xBC, 0x22
+        .db     0xBB, 0x30
+        .db     0xB9, 0x32
+        .db     0xB9, 0x32
+        .db     0xB7, 0x30
+        .db     0xB6, 0x32
+        .db     0xB5, 0x30
+        .db     0xB4, 0x32
+        .db     0xB4, 0x32
+        .db     0xB3, 0x20
+        .db     0xB3, 0x20
+        .db     0xB1, 0xA0
+        .db     0xB1, 0xA0
+        .db     0xB0, 0xA2
+        .db     0xAF, 0xA0
+        .db     0xAF, 0xA6
+        .db     0xAE, 0xA0
+        .db     0xAE, 0xA6
+        .db     0xAD, 0xA4
+        .db     0xAC, 0xA0
+        .db     0xAC, 0xA0
+        .db     0xAB, 0xA0
+        .db     0xAA, 0xA0
+        .db     0xAA, 0xA0
+        .db     0xA2, 0x80
+        .db     0xA0, 0xA0
+        .db     0xA0, 0xA0
+        .db     0x8D, 0x80
+        .db     0x8A, 0xA0
+        .db     0x7E, 0x80
+        .db     0x7B, 0xA0
+        .db     0x79, 0xA4
+        .db     0x78, 0xA0
+        .db     0x77, 0xA4
+        .db     0x76, 0xA0
+        .db     0x75, 0xA4
+        .db     0x74, 0xA0
+        .db     0x73, 0xA4
+        .db     0x72, 0xA0
+        .db     0x71, 0xA4
+        .db     0x70, 0xA0
+        .db     0x6F, 0xA4
+        .db     0x6E, 0xA0
+        .db     0x6D, 0xA4
+        .db     0x6C, 0xA0
+        .db     0x69, 0x80
+        .db     0x69, 0x80
+        .db     0x67, 0xA0
+        .db     0x5E, 0x20
+        .db     0x58, 0x24
+        .db     0x57, 0x20
+        .db     0x57, 0x20
+        .db     0x56, 0x24
+        .db     0x55, 0x20
+        .db     0x54, 0x24
+        .db     0x54, 0x24
+        .db     0x53, 0x20
+        .db     0x52, 0x24
+        .db     0x52, 0x24
+        .db     0x50, 0x20
+        .db     0x4F, 0x24
+        .db     0x4E, 0x20
+        .db     0x4D, 0x24
+        .db     0x4C, 0x20
+        .db     0x4C, 0x20
+        .db     0x4B, 0x24
+        .db     0x4A, 0x20
+        .db     0x49, 0x20
+        .db     0x49, 0x00
+        .db     0x48, 0x20
+        .db     0x47, 0x20
+        .db     0x47, 0x20
+        .db     0x46, 0x20
+        .db     0x45, 0x24
+        .db     0x45, 0x24
+        .db     0x44, 0x20
+        .db     0x42, 0x20
+        .db     0x42, 0x20
+        .db     0x37, 0x04
+        .db     0x35, 0x20
+        .db     0x2E, 0x04
+        .db     0x2E, 0x04
+        .db     0x2D, 0x20
+        .db     0x23, 0x24
+        .db     0x21, 0x20
+        .db     0x17, 0x24
+        .db     0x13, 0x00
+        .db     0x11, 0x24
+        .db     0x10, 0x30
+        .db     0x07, 0x34
+        .db     0x06, 0x30
+        .db     0x05, 0x30
+        .db     0xFF, 0xFF
+;
+ATABLE_B2:
+        .db     0xD7, 0x22
+        .db     0xD5, 0x20
+        .db     0xC9, 0x22
+        .db     0xC7, 0x20
+        .db     0xC4, 0x24
+        .db     0xC3, 0x20
+        .db     0xC2, 0x24
+        .db     0xC1, 0x20
+        .db     0xBF, 0x24
+        .db     0xBF, 0x24
+        .db     0xBE, 0x20
+        .db     0xBD, 0x24
+        .db     0xBC, 0x20
+        .db     0xBB, 0x24
+        .db     0xBA, 0x20
+        .db     0xB9, 0x20
+        .db     0xB8, 0x24
+        .db     0xB7, 0x20
+        .db     0xB4, 0x00
+        .db     0xB4, 0x00
+        .db     0xB2, 0x20
+        .db     0xA9, 0x20
+        .db     0xA3, 0x20
+        .db     0xA2, 0x20
+        .db     0xA1, 0x20
+        .db     0xA0, 0x20
+        .db     0xA0, 0x20
+        .db     0x9F, 0x20
+        .db     0x9F, 0x20
+        .db     0x9E, 0x20
+        .db     0x9D, 0x24
+        .db     0x9D, 0x24
+        .db     0x9B, 0x20
+        .db     0x9A, 0x24
+        .db     0x99, 0x20
+        .db     0x98, 0x20
+        .db     0x97, 0x24
+        .db     0x97, 0x24
+        .db     0x95, 0x20
+        .db     0x95, 0x20
+        .db     0x94, 0x00
+        .db     0x94, 0x00
+        .db     0x93, 0x20
+        .db     0x92, 0x00
+        .db     0x92, 0x00
+        .db     0x91, 0x20
+        .db     0x90, 0x20
+        .db     0x90, 0x20
+        .db     0x8F, 0x20
+        .db     0x8D, 0x20
+        .db     0x8D, 0x20
+        .db     0x81, 0x00
+        .db     0x7F, 0x20
+        .db     0x79, 0x00
+        .db     0x79, 0x00
+        .db     0x78, 0x20
+        .db     0x76, 0x20
+        .db     0x6B, 0x00
+        .db     0x69, 0x20
+        .db     0x5E, 0x00
+        .db     0x5C, 0x20
+        .db     0x5B, 0x30
+        .db     0x52, 0x10
+        .db     0x51, 0x30
+        .db     0x50, 0x30
+        .db     0x50, 0x30
+        .db     0x4F, 0x20
+        .db     0x4E, 0x20
+        .db     0x4E, 0x20
+        .db     0x4D, 0x20
+        .db     0x46, 0xA0
+        .db     0x45, 0xA0
+        .db     0x3D, 0xA0
+        .db     0x3D, 0xA0
+        .db     0x39, 0x20
+        .db     0x2A, 0x00
+        .db     0x28, 0x20
+        .db     0x1E, 0x00
+        .db     0x1C, 0x22
+        .db     0x1C, 0x22
+        .db     0x1B, 0x20
+        .db     0x1A, 0x22
+        .db     0x19, 0x20
+        .db     0x18, 0x22
+        .db     0x18, 0x22
+        .db     0x16, 0x20
+        .db     0x15, 0x22
+        .db     0x15, 0x22
+        .db     0x14, 0xA0
+        .db     0x13, 0xA2
+        .db     0x11, 0xA0
+        .db     0xFF, 0xFF
+;
+ATABLE_B5:
+        .db     0xCD, 0x20
+        .db     0xCC, 0x20
+        .db     0xCB, 0x20
+        .db     0xCB, 0x20
+        .db     0xCA, 0x00
+        .db     0xC9, 0x20
+        .db     0xC9, 0x20
+        .db     0xC8, 0x20
+        .db     0xC1, 0xA0
+        .db     0xC0, 0xA0
+        .db     0xB8, 0xA0
+        .db     0xB8, 0x20
+        .db     0xB4, 0x20
+        .db     0xA6, 0x00
+        .db     0xA4, 0x20
+        .db     0x99, 0x00
+        .db     0x97, 0x22
+        .db     0x97, 0x22
+        .db     0x96, 0x20
+        .db     0x95, 0x22
+        .db     0x94, 0x20
+        .db     0x93, 0x22
+        .db     0x93, 0x22
+        .db     0x91, 0x20
+        .db     0x90, 0x20
+        .db     0x90, 0x20
+        .db     0x8D, 0xA0
+        .db     0x8C, 0xA0
+        .db     0x7D, 0xA2
+        .db     0x7D, 0xA2
+        .db     0x7B, 0xA0
+        .db     0x7B, 0xA0
+        .db     0x79, 0xA2
+        .db     0x79, 0xA2
+        .db     0x77, 0xA0
+        .db     0x77, 0xA0
+        .db     0x76, 0x80
+        .db     0x75, 0xA0
+        .db     0x6E, 0x20
+        .db     0x67, 0x24
+        .db     0x66, 0x20
+        .db     0x65, 0x24
+        .db     0x64, 0x20
+        .db     0x63, 0x24
+        .db     0x63, 0x24
+        .db     0x61, 0x20
+        .db     0x60, 0x24
+        .db     0x5F, 0x20
+        .db     0x5E, 0x20
+        .db     0x5D, 0x24
+        .db     0x5C, 0x20
+        .db     0x5B, 0x24
+        .db     0x5A, 0x20
+        .db     0x59, 0x24
+        .db     0x58, 0x20
+        .db     0x56, 0x20
+        .db     0x55, 0x04
+        .db     0x54, 0x00
+        .db     0x53, 0x24
+        .db     0x52, 0x20
+        .db     0x52, 0x20
+        .db     0x4F, 0x24
+        .db     0x4F, 0x24
+        .db     0x4E, 0x30
+        .db     0x4D, 0x30
+        .db     0x47, 0x10
+        .db     0x45, 0x30
+        .db     0x35, 0x30
+        .db     0x33, 0x10
+        .db     0x31, 0x30
+        .db     0x31, 0x30
+        .db     0x1D, 0x20
+        .db     0xFF, 0xFF
+;
+ATABLE_B4:
+        .db     0xBE, 0x00
+        .db     0xBC, 0x22
+        .db     0xBB, 0x30
+        .db     0xB9, 0x32
+        .db     0xB7, 0x30
+        .db     0xB6, 0x32
+        .db     0xB5, 0x30
+        .db     0xB4, 0x32
+        .db     0xB4, 0x32
+        .db     0xB3, 0x20
+        .db     0xB3, 0x20
+        .db     0xB1, 0xA0
+        .db     0xB1, 0xA0
+        .db     0xB0, 0xA2
+        .db     0xAF, 0xA0
+        .db     0xAF, 0xA6
+        .db     0xAE, 0xA0
+        .db     0xAE, 0xA6
+        .db     0xAD, 0xA4
+        .db     0xAC, 0xA0
+        .db     0xAC, 0xA0
+        .db     0xAB, 0xA0
+        .db     0xAA, 0xA0
+        .db     0xAA, 0xA0
+        .db     0xA2, 0x80
+        .db     0xA0, 0xA0
+        .db     0xA0, 0xA0
+        .db     0x8D, 0x80
+        .db     0x8A, 0xA0
+        .db     0x7E, 0x80
+        .db     0x7B, 0xA0
+        .db     0x79, 0xA4
+        .db     0x78, 0xA0
+        .db     0x77, 0xA4
+        .db     0x76, 0xA0
+        .db     0x75, 0xA4
+        .db     0x74, 0xA0
+        .db     0x73, 0xA4
+        .db     0x72, 0xA0
+        .db     0x71, 0xA4
+        .db     0x70, 0xA0
+        .db     0x6F, 0xA4
+        .db     0x6E, 0xA0
+        .db     0x6D, 0xA4
+        .db     0x6C, 0xA0
+        .db     0x69, 0x80
+        .db     0x69, 0x80
+        .db     0x67, 0xA0
+        .db     0x5E, 0x20
+        .db     0x58, 0x24
+        .db     0x57, 0x20
+        .db     0x57, 0x20
+        .db     0x56, 0x24
+        .db     0x55, 0x20
+        .db     0x54, 0x24
+        .db     0x54, 0x24
+        .db     0x53, 0x20
+        .db     0x52, 0x24
+        .db     0x52, 0x24
+        .db     0x50, 0x20
+        .db     0x4F, 0x24
+        .db     0x4E, 0x20
+        .db     0x4D, 0x24
+        .db     0x4C, 0x20
+        .db     0x4C, 0x20
+        .db     0x4B, 0x24
+        .db     0x4A, 0x20
+        .db     0x49, 0x20
+        .db     0x49, 0x00
+        .db     0x48, 0x20
+        .db     0x47, 0x20
+        .db     0x47, 0x20
+        .db     0x46, 0x20
+        .db     0x45, 0x24
+        .db     0x45, 0x24
+        .db     0x44, 0x20
+        .db     0x42, 0x20
+        .db     0x42, 0x20
+        .db     0x37, 0x04
+        .db     0x35, 0x20
+        .db     0x2E, 0x04
+        .db     0x2E, 0x04
+        .db     0x2D, 0x20
+        .db     0x23, 0x24
+        .db     0x21, 0x20
+        .db     0x17, 0x24
+        .db     0x13, 0x00
+        .db     0x11, 0x24
+        .db     0x10, 0x30
+        .db     0x07, 0x34
+        .db     0x06, 0x30
+        .db     0x05, 0x30
+        .db     0xFF, 0xFF
+;
+ATABLE_B3:
+        .db     0xA9, 0x20
+        .db     0xA3, 0x20
+        .db     0xA2, 0x20
+        .db     0xA1, 0x20
+        .db     0xA0, 0x20
+        .db     0xA0, 0x20
+        .db     0x9F, 0x20
+        .db     0x9F, 0x20
+        .db     0x9E, 0x20
+        .db     0x9D, 0x24
+        .db     0x9D, 0x24
+        .db     0x9B, 0x20
+        .db     0x9A, 0x24
+        .db     0x99, 0x20
+        .db     0x98, 0x20
+        .db     0x97, 0x24
+        .db     0x97, 0x24
+        .db     0x95, 0x20
+        .db     0x95, 0x20
+        .db     0x94, 0x00
+        .db     0x94, 0x00
+        .db     0x93, 0x20
+        .db     0x92, 0x00
+        .db     0x92, 0x00
+        .db     0x91, 0x20
+        .db     0x90, 0x20
+        .db     0x90, 0x20
+        .db     0x8F, 0x20
+        .db     0x8D, 0x20
+        .db     0x8D, 0x20
+        .db     0x81, 0x00
+        .db     0x7F, 0x20
+        .db     0x79, 0x00
+        .db     0x79, 0x00
+        .db     0x78, 0x20
+        .db     0x76, 0x20
+        .db     0x6B, 0x00
+        .db     0x69, 0x20
+        .db     0x5E, 0x00
+        .db     0x5C, 0x20
+        .db     0x5B, 0x30
+        .db     0x52, 0x10
+        .db     0x51, 0x30
+        .db     0x50, 0x30
+        .db     0x50, 0x30
+        .db     0x4F, 0x20
+        .db     0x4E, 0x20
+        .db     0x4E, 0x20
+        .db     0x4D, 0x20
+        .db     0x46, 0xA0
+        .db     0x45, 0xA0
+        .db     0x3D, 0xA0
+        .db     0x3D, 0xA0
+        .db     0x39, 0x20
+        .db     0x2A, 0x00
+        .db     0x28, 0x20
+        .db     0x1E, 0x00
+        .db     0x1C, 0x22
+        .db     0x1C, 0x22
+        .db     0x1B, 0x20
+        .db     0x1A, 0x22
+        .db     0x19, 0x20
+        .db     0x18, 0x22
+        .db     0x18, 0x22
+        .db     0x16, 0x20
+        .db     0x15, 0x22
+        .db     0x15, 0x22
+        .db     0x14, 0xA0
+        .db     0x13, 0xA2
+        .db     0x11, 0xA0
+        .db     0xFF, 0xFF
+;
+;       Jump Table - process command letters, by channel
+;
+CHNLTBL:
+        .dw     CHNL_22                                 ; 0x22-23 extended codes: boards 7/8 lights, board 5B bit 0
+        .dw     IGNORE                                  ; 0x24-25 ignored
+        .dw     PROCCMD                                 ; 0x26-27 board 6A (bit 2 pulsed)
+        .dw     IGNORE                                  ; 0x28-29 (row used as board 6B fallback)
+        .dw     CHNL_2A                                 ; 0x2A-2B board 6B, else row 0x30 (board 5B flash)
+        .dw     IGNORE                                  ; 0x2C-2D (row used as board 3B fallback)
+        .dw     IGNORE                                  ; 0x2E-2F (row used as board 4B fallback)
+        .dw     IGNORE                                  ; 0x30-31 (row used as board 5B flash fallback)
+        .dw     PROCCMD                                 ; 0x32-33 board 1A
+        .dw     CHNL_34                                 ; 0x34-35 board 3A, else row 0x2C (board 3B)
+        .dw     CHNL_36                                 ; 0x36-37 board 2A, else row 0x40 (board 2B)
+        .dw     CHNL_38                                 ; 0x38-39 ignored
+        .dw     CHNL_3A                                 ; 0x3A-3B board 5A, else row 0x28 (board 6B)
+        .dw     CHNL_3C                                 ; 0x3C-3D board 4A, else row 0x2E (board 4B)
+        .dw     PROCCMD                                 ; 0x3E-3F board 1B
+IGNORE:
+        rts
+;
+;       Memory address codes
+;
+PORTTBL:
+        .db     0x6A                                    ; 0x26 - board 6A via PULSE_6A
+        .db     0x96                                    ; 0x28 - board 6B
+        .db     0x96                                    ; 0x2A - board 6B
+        .db     0x8A                                    ; 0x2C - board 3B
+        .db     0x8E                                    ; 0x2E - board 4B
+        .db     0x69                                    ; 0x30 - board 5B via BLINK_5B
+        .db     0x80                                    ; 0x32 - board 1A
+        .db     0x88                                    ; 0x34 - board 3A
+        .db     0x84                                    ; 0x36 - board 2A
+        .db     0x00                                    ; 0x38
+        .db     0x90                                    ; 0x3A - board 5A
+        .db     0x8C                                    ; 0x3C - board 4A
+        .db     0x82                                    ; 0x3E - board 1B
+        .db     0x86                                    ; 0x40 - board 2B
+        .db     0x00                                    ; 0x42
+        .db     0x00                                    ; 0x44
+;
+;       Extended codes for 0x22-0x23
+;
+EXTTBL:
+        .db     0x9C, 0x01                              ; 0x40, board 8A
+        .db     0x98, 0x02                              ; 0x41, board 7A
+        .db     0x9C, 0x08                              ; 0x42, board 8A
+        .db     0x9C, 0x04                              ; 0x43, board 8A
+        .db     0x9C, 0x10                              ; 0x44, board 8A
+        .db     0x98, 0x04                              ; 0x45, board 7A
+        .db     0x98, 0x08                              ; 0x46, board 7A
+        .db     0x9A, 0x20                              ; 0x47, board 7B
+        .db     0x9A, 0x40                              ; 0x48, board 7B
+        .db     0x9C, 0x20                              ; 0x49, board 8A
+        .db     0x9C, 0x40                              ; 0x4A, board 8A
+        .db     0x9C, 0x80                              ; 0x4B, board 8A
+        .db     0x9A, 0x01                              ; 0x4C, board 7B
+        .db     0x9A, 0x08                              ; 0x4D, board 7B
+        .db     0x9A, 0x10                              ; 0x4E, board 7B
+        .db     0x98, 0x40                              ; 0x4F, board 7A
+        .db     0x98, 0x80                              ; 0x50, board 7A
+        .db     0x9A, 0x02                              ; 0x51, board 7B
+        .db     0x9A, 0x04                              ; 0x52, board 7B
+        .db     0x98, 0x10                              ; 0x53, board 7A
+        .db     0x98, 0x20                              ; 0x54, board 7A
+        .db     0x9C, 0x02                              ; 0x55, board 8A
+        .db     0x9E, 0x01                              ; 0x56, board 8B
+        .db     0x9E, 0x08                              ; 0x57, board 8B
+        .db     0x9E, 0x02                              ; 0x58, board 8B
+        .db     0x98, 0x01                              ; 0x59, board 7A
+        .db     0x00, 0x80                              ; 0x5A
+        .db     0x9E, 0x04                              ; 0x5B, board 8B
+        .db     0x9E, 0x10                              ; 0x5C, board 8B
+        .db     0x9E, 0x20                              ; 0x5D, board 8B
+        .db     0x9E, 0x40                              ; 0x5E, board 8B
+        .db     0x92, 0x01                              ; 0x5F, board 5B
+        .db     0x00, 0x00                              ; 0x60
+;
+;       8 bytes per command, starting with 0x26, 0x28...
+;
+CMDTBL:
+        .db     'F,'E,'H,'A,'J,'L,'I,'B, 0, 0, 0,0x5C,'W,'X, 0, 0 ; 0x26, 0x28
+        .db     'A,'F,'C, 0, 0, 0, 0, 0,'G,'B,'E,'F,'J,'K, 0, 0 ; 0x2A, 0x2C
+        .db     'G,'B,'C,'E,'F,'J, 0, 0, 0,'J,'I,'M,'K,'L, 0, 0 ; 0x2E, 0x30
+        .db     'A,'U,'C,'P,'I,'N,'T,'V,'A,'D,'C,'V,'I,'N,'H,'T ; 0x32, 0x34
+        .db     'A,'H,'G,'P,'I,'N,'T,'V, 0, 0, 0, 0, 0, 0, 0, 0 ; 0x36, 0x38
+        .db     'A,'D,'C,'P,'F,'N,'K,'L,'A,'H,'L,'D,'I,'N,'T,'V ; 0x3A, 0x3C
+        .db     'A,'D,'C,'P,'I,'B, 0, 0,'B,'C,'D,'E,'F,'J, 0, 0 ; 0x3E, 0x40
+;
+;       Gap filled with 0xff here
+;
 
         .org    0x1FFA
         ;
@@ -1886,6 +2209,6 @@ X1DA8:
 NMIVEC:
         .dw     0xFFFF
 RESETVEC:
-        .dw     L1066
+        .dw     RESET
 IRQVEC:
-        .dw     L1000
+        .dw     IRQ

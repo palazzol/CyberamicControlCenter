@@ -74,63 +74,68 @@
                              29 
                              30 ; Board Select 6
                      0094    31 board_6_periph$ddr_reg_a        = 0x0094
-                             32 
-                             33 ; Board Select 7
-                     0098    34 board_7_periph$ddr_reg_a        = 0x0098
-                     009A    35 board_7_periph$ddr_reg_b        = 0x009A
-                             36 
-                             37 ; Board Select 8
-                     009C    38 board_8_periph$ddr_reg_a        = 0x009C
-                     009E    39 board_8_periph$ddr_reg_b        = 0x009E
-                             40 
-                             41 ; UART / Board Select 11 - 6850?
-                     0101    42 UART_01                         = 0x0101    ; 6850 Data Register (read RX / write TX)
-                     0102    43 UART_02                         = 0x0102    ; 6850 Control (write) / Status (read) Register
-                             44 
-                             45 ; 1st 6532 on CPU board
-                     0200    46 U18_PORTA                       = 0x0200
-                     0201    47 U18_DDRA                        = 0x0201
-                     0202    48 U18_PORTB                       = 0x0202
-                     0203    49 U18_DDRB                        = 0x0203
-                     0204    50 U18_timer                       = 0x0204
-                     0205    51 U18_edge_detect_control_DI_pos  = 0x0205
-                     0206    52 U18_06                          = 0x0206    
-                     0215    53 U18_timer_8T_DI                 = 0x0215
-                     0217    54 U18_17                          = 0x0217    ; timer div by 1024, disable interrupt
-                     021C    55 U18_1C                          = 0x021C    ; timer div by 1, enable interrupt
-                     021D    56 U18_1D                          = 0x021D    ; timer div by 8, enable interrupt
-                             57 
-                             58 ; 2nd 6532 on CPU board
-                     0280    59 U19_PORTA                       = 0x0280
-                     0281    60 U19_DDRA                        = 0x0281
-                     0282    61 U19_PORTB                       = 0x0282
-                     0283    62 U19_DDRB                        = 0x0283
-                     0285    63 U19_edge_detect_control_DI_pos  = 0x0285
-                     0286    64 U19_06                          = 0x0286
-                             65 
-                             66 ; XPRT / Board Select 12
-                     0300    67 transport_periph$ddr_reg_a      = 0x0300
-                     0301    68 transport_control_reg_a         = 0x0301
-                     0302    69 transport_periph$ddr_reg_b      = 0x0302
-                     0303    70 transport_control_reg_b         = 0x0303
-                             71 
-                             72 ; AUDIO / Board Select 13
-                     0380    73 audio_periph$ddr_reg_a          = 0x0380
-                     0381    74 audio_control_reg_a             = 0x0381
-                     0382    75 audio_periph$ddr_reg_b          = 0x0382
-                     0383    76 audio_control_reg_b             = 0x0383
-                             77 
-                             78 ; Tape Commands
-                     0010    79 TAPEMODE_STOP                   = 0x10
-                     0020    80 TAPEMODE_FFWD                   = 0x20
-                     0040    81 TAPEMODE_REWIND                 = 0x40
-                     0080    82 TAPEMODE_PLAY                   = 0x80
-                             83 
-                             84 
-                             85 
-                             86 
-                             87 
+                     0096    32 board_6_periph$ddr_reg_b        = 0x0096
+                             33 
+                             34 ; Board Select 7
+                     0098    35 board_7_periph$ddr_reg_a        = 0x0098
+                     0099    36 board_7_control_reg_a           = 0x0099
+                     009A    37 board_7_periph$ddr_reg_b        = 0x009A
+                     009B    38 board_7_control_reg_b           = 0x009B
+                             39 
+                             40 ; Board Select 8
+                     009C    41 board_8_periph$ddr_reg_a        = 0x009C
+                     009D    42 board_8_control_reg_a           = 0x009D
+                     009E    43 board_8_periph$ddr_reg_b        = 0x009E
+                     009F    44 board_8_control_reg_b           = 0x009F
+                             45 
+                             46 ; UART / Board Select 11 - 6850?
+                     0101    47 UART_01                         = 0x0101    ; 6850 Data Register (read RX / write TX)
+                     0102    48 UART_02                         = 0x0102    ; 6850 Control (write) / Status (read) Register
+                             49 
+                             50 ; 1st 6532 on CPU board
+                     0200    51 U18_PORTA                       = 0x0200
+                     0201    52 U18_DDRA                        = 0x0201
+                     0202    53 U18_PORTB                       = 0x0202
+                     0203    54 U18_DDRB                        = 0x0203
+                     0204    55 U18_timer                       = 0x0204
+                     0205    56 U18_edge_detect_control_DI_pos  = 0x0205
+                     0206    57 U18_06                          = 0x0206    
+                     0215    58 U18_timer_8T_DI                 = 0x0215
+                     0217    59 U18_17                          = 0x0217    ; timer div by 1024, disable interrupt
+                     021C    60 U18_1C                          = 0x021C    ; timer div by 1, enable interrupt
+                     021D    61 U18_1D                          = 0x021D    ; timer div by 8, enable interrupt
+                             62 
+                             63 ; 2nd 6532 on CPU board
+                     0280    64 U19_PORTA                       = 0x0280
+                     0281    65 U19_DDRA                        = 0x0281
+                     0282    66 U19_PORTB                       = 0x0282
+                     0283    67 U19_DDRB                        = 0x0283
+                     0285    68 U19_edge_detect_control_DI_pos  = 0x0285
+                     0286    69 U19_06                          = 0x0286
+                             70 
+                             71 ; XPRT / Board Select 12
+                     0300    72 transport_periph$ddr_reg_a      = 0x0300
+                     0301    73 transport_control_reg_a         = 0x0301
+                     0302    74 transport_periph$ddr_reg_b      = 0x0302
+                     0303    75 transport_control_reg_b         = 0x0303
+                             76 
+                             77 ; AUDIO / Board Select 13
+                     0380    78 audio_periph$ddr_reg_a          = 0x0380
+                     0381    79 audio_control_reg_a             = 0x0381
+                     0382    80 audio_periph$ddr_reg_b          = 0x0382
+                     0383    81 audio_control_reg_b             = 0x0383
+                             82 
+                             83 ; Tape Commands
+                     0010    84 TAPEMODE_STOP                   = 0x10
+                     0020    85 TAPEMODE_FFWD                   = 0x20
+                     0040    86 TAPEMODE_REWIND                 = 0x40
+                     0080    87 TAPEMODE_PLAY                   = 0x80
                              88 
+                             89 
+                             90 
+                             91 
+                             92 
+                             93 
                              46 
    1000                      47         .org    0x1000
                              48         
