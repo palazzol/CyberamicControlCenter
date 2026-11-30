@@ -876,7 +876,7 @@ L8675:
         clr     KEYDOWN
 L8680:
         bra     L86A1           ; NEW - skip the whole tape start sequence (DVD)
-; ---- unreachable in 1.7: the 1.6 tape start sequence ----
+; ---- unreachable in 1.7: SVHS tape start sequence, not needed for DVD ----
         jsr     L86A4
         bcs     L86A1
         jmp     L86A1           ; NEW
@@ -902,7 +902,7 @@ L86A4:
         staa    CDTIMR5+1
         clc                     ; NEW - report the tape as started (carry clear)
         rts                     ; NEW -   without waiting on PORTE bit 7
-; ---- unreachable in 1.7: the 1.6 tape sense check on PORTE bit 7 ----
+; ---- unreachable in 1.7: SVHS tape running check (PORTE bit 7), not needed for DVD ----
         ldaa    PORTE
         anda    #0x80
         beq     L86B7
@@ -3536,14 +3536,15 @@ L9D28N:
         rts                             ; NEW
 
 ; NEW - the 1.6 showtape check is replaced by a stub that always
-;       reports a valid tape (carry clear) and sets (0x00B8) = 1
+;       reports a valid tape (carry clear) and sets (0x00B8) = 1, since
+;       DVD media does not carry the SVHS tape type and code bytes
 L9D18:
         clc                             ; NEW
         ldab    #0x01                   ; NEW
         stab    (0x00B8)                ; NEW
         rts                             ; NEW
 
-; ---- unreachable in 1.7: the rest of the 1.6 showtape check ----
+; ---- unreachable in 1.7: rest of the SVHS showtape check, not needed for DVD ----
 ; It waited 30 secs for a tape type command (A,K,O,P,L,R -> 0x0298),
 ; read 3 code bytes into 0x0299-0x029B and validated them with L9DF5
         staa    SYNCCMD
@@ -3799,7 +3800,7 @@ L9EED:
         bne     L9EED  
         rts
 
-; ---- unreachable in 1.7: only called by the 1.6 showtape check ----
+; ---- unreachable in 1.7: only called by the SVHS showtape check ----
 L9EFA:
         ldaa    (0x00A8)
         jsr     L9F0F
