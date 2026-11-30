@@ -49,7 +49,23 @@ CHKSUM      .equ    0x197B
 
 ; RAM locations
 
+; Low RAM, shared by the boot code and MINI-MON
+RAMFAIL     .equ    0x0000      ; non-zero if the boot RAM test failed
+MONCHR      .equ    0x0001      ; MINI-MON: last character typed
+MONMODE     .equ    0x0002      ; MINI-MON: 0x80 = entering data, 0xC0 = data digit seen
+MONJMP      .equ    0x0003      ; JMP opcode (0x7E), so jsr MONJMP calls (MONADDR)
+MONADDR     .equ    0x0004      ; MINI-MON: current address (0x0004/0x0005)
+MONDATA     .equ    0x0006      ; MINI-MON: data byte being entered
+UNLOCK      .equ    0x0007      ; 0xDB here at reset unprotects the EEPROM
+
 T1NXT       .equ    0x0010      ; 0x0010/0x0011
+
+; scratch bytes, reused by many routines
+TEMP1       .equ    0x0012
+TEMP2       .equ    0x0013
+TEMP3       .equ    0x0015
+TEMP4       .equ    0x0016
+TEMP5       .equ    0x0017      ; 0x0017/0x0018
 
 ; if not zero, these are decremented every 0.1 second by the timer 
 CDTIMR1     .equ    0x001b      ; 0x001b/0x001c
@@ -60,6 +76,30 @@ CDTIMR5     .equ    0x0023      ; 0x0023/0x0024
 
 T30MS       .equ    0x0027      ; used to count t1 irqs for 30ms tasks
 
+; front panel keys, scanned by L8EC6, read by L8E95
+KEYSCAN     .equ    0x002C      ; shift register for the 3 key bits
+KEYCNT      .equ    0x002D      ; hold counters, 0x002D/0x002E/0x002F = UP/DOWN/ENTER
+KEYUP       .equ    0x0030      ; non-zero when UP was pressed
+KEYDOWN     .equ    0x0031      ; non-zero when DOWN was pressed
+KEYENTER    .equ    0x0032      ; non-zero when ENTER was pressed
+
+; LCD output buffer at 0x0500-0x057F, 2-byte entries (command, char)
+LCDPEND     .equ    0x0043      ; non-zero while the buffer holds unsent entries
+LCDRPTR     .equ    0x0044      ; read pointer, used by the LCD output task
+LCDWPTR     .equ    0x0046      ; write pointer
+
+; sync data from the SCC channel B (see protocol.txt)
+SYNCCNT     .equ    0x0048      ; number of bytes received
+SYNCCMD     .equ    0x0049      ; character after 2 or more $ or %
+SYNCBYTE    .equ    0x004A      ; last byte received
+SYNCCHAN    .equ    0x004B      ; last channel code, 0x40-0x5F
+SYNCBRD     .equ    0x004C      ; last board code, 0x30-0x3F
+SYNCESC     .equ    0x004D      ; count of $ or % received
+MOVEENA     .equ    0x004E      ; movement enabled if non-zero?
+BITMASK     .equ    0x0050      ; bit mask for the selected output
+
+BTNLITES    .equ    0x0062      ; button lights image, sent by BUTNLIT
+
 ; offset counters
 OFFCNT1     .equ    0x0070
 OFFCNT2     .equ    0x0071
@@ -67,13 +107,18 @@ OFFCNT3     .equ    0x0072
 OFFCNT4     .equ    0x0073
 OFFCNT5     .equ    0x0074
 
+DECKLAT     .equ    0x007A      ; tape deck latch image (clocked by CB2), bit 0 = AVSEL1
+AVLATCH     .equ    0x007B      ; A/V connector latch image (clocked by CA2)
+DIAGSEG     .equ    0x00AC      ; diagnostic display segment image, active low
+
 ; bottom bit counts every other T1OC
 TSCNT       .equ    0x00B0
+CVTDIGIT    .equ    0x00B1      ; digit counter for binary to decimal conversion
 
 ; NVRAM locations
 
 ;           .equ    0x0400          ; 0x08 - CPU test at boot, others?
-;           .equ    0x0401          ; Rnd bits? (clears to 0x00)
+RNDENA1     .equ    0x0401          ; random movement enables, bit 0-7 (clears to 0x00)
 ;           .equ    0x0402-0x0404   ; Reg digits (BCD)
 ;           .equ    0x0405-0x0407   ; Liv digits (BCD)
 ;           .equ    0x0408          ; 0x39 (rts) for CPU test?
@@ -94,7 +139,7 @@ ERASEFLG    .equ    0x040F          ; 0 = normal boot, 1 = erasing EEPROM
 NUMBOOT     .equ    0x0426          ; counter - number of boots (0x0426/0x0427)
 
 ;           .equ    0x042A          ; King enable (bit 0?)
-;           .equ    0x042B          ; other Rnd? (clears to 0x00)
+RNDENA2     .equ    0x042B          ; random movement enables, more bits (clears to 0x00)
 ;           .equ    0x042C-0x45B?   ; clears to 0xFF (revalid tapes?)
 ;                                   ; relates to 0x0299-0x29B?
 ;           .equ    0x045C          ; 00 from F7C0 stored here, R12/CNR?
@@ -151,9 +196,9 @@ L8050:
         ldd     #0x01C6         ;
         std     (0x013E)        ; store this vector here? Some sort of RTI setup
         clr     TSCNT
-        clr     (0x004E)
+        clr     MOVEENA
         clr     (0x00B6)
-        clr     (0x004D)
+        clr     SYNCESC
         ldaa    #0x03           ; ddr mode, enable CA1 L->H irq on
         staa    (0x10A8)        ;   board 11
         ldy     #0x0080         ; delay loop
@@ -170,7 +215,7 @@ L807E:
         anda    #0xBF
         staa    PIA0PRA 
         ldaa    #0xFF
-        staa    (0x00AC)        ; diagnostic indicator (all off)
+        staa    DIAGSEG         ; diagnostic indicator (all off)
 
         jsr     L86C4           ; Reset boards 1-10
         jsr     L99A6           ; do some stuff with diag digit??
@@ -192,9 +237,9 @@ L80C1:
         cpd     #CHKSUM         ; check against copyright checksum value
         bne     LOCKUP          ; if fail, bye bye
         clrb
-        stab    (0x0062)        ; button light buffer?
+        stab    BTNLITES        ; button light buffer?
         jsr     BUTNLIT         ; turn off all button lights
-        jsr     LA341           ; fire 3 bits on board 2
+        jsr     LA341           ; close curtains - fire 3 bits on board 2
         ldaa    (0x0400)
         cmpa    #0x08
         beq     L811C           ; if 8, go directly to CPU test
@@ -244,7 +289,7 @@ L811C:
         jsr     L8791   
         jsr     L9AF7
         jsr     L9C51           ; Reset random motions, init board 7/8 bits
-        clr     (0x0062)
+        clr     BTNLITES
         jsr     L99D9
         bcc     L8159           ; if carry clear, test is passed
 
@@ -258,7 +303,7 @@ L8157:  bra     L8157           ; infinite loop
 L8159:
         jsr     LA354
         clr     (0x00AA)
-        tst     (0x0000)
+        tst     RAMFAIL
         beq     L8179
 
         jsr     LCDMSG1 
@@ -307,7 +352,7 @@ L81BD:
         jsr     L8791           ; Reset AVSEL1
 
         ldab    #0x00           ; turn off button lights
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT
 
 L81D7:
@@ -385,14 +430,14 @@ L8283:
         ldab    #0x32
         jsr     DLYSECSBY100    ; delay 0.5 sec
 
-        jsr     L9D28N          ; NEW
-        ldd     #0x012C         ; NEW
-        std     0x0023          ; NEW
+        jsr     L9D28N          ; NEW - show "Press Enter for Diagnostics"
+        ldd     #0x012C         ; NEW - 30 sec timeout
+        std     CDTIMR5         ; NEW
 L8290N:
-        jsr     L9B19           ; NEW
-        ldd     0x0023          ; NEW
+        jsr     L9B19           ; NEW - do the random motions while waiting
+        ldd     CDTIMR5         ; NEW
         cpd     #0x0000         ; NEW
-        beq     L829C           ; NEW
+        beq     L829C           ; NEW - timed out, continue boot
 
 L8292:
         jsr     L8E95           ; Was ENTER pressed?
@@ -430,7 +475,7 @@ L82AB:
         ldaa    #0x01           ; enable EEPROM erase
         staa    ERASEFLG
         ldaa    #0xDB
-        staa    (0x0007)
+        staa    UNLOCK
 ; need to reset to get out of this 
 L8331:  bra     L8331           ; infinite loop
 
@@ -439,9 +484,9 @@ L8333:
         beq     L8349
         ldd     CDTIMR1
         bne     L8349
-        ldab    (0x0062)
+        ldab    BTNLITES
         eorb    #0x20
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         ldd     #0x0032
         std     CDTIMR1
@@ -454,29 +499,29 @@ L8351:
         orab    #0x20
         stab    SCCR2  
         clr     (0x00AA)
-        ldab    (0x0062)
+        ldab    BTNLITES
         andb    #0xDF
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         ldab    #0x02           ; delay 2 secs
         jsr     DLYSECS         ;
         ldaa    (0x007C)
         beq     L839B
         ldaa    (0x007F)
-        staa    (0x004E)
+        staa    MOVEENA
         ldab    (0x0081)
         jsr     L8748   
         ldaa    (0x0082)
         bita    #0x01
         bne     L8383
-        ldaa    (0x00AC)
+        ldaa    DIAGSEG
         anda    #0xFD
         bra     L8387
 L8383:
-        ldaa    (0x00AC)
+        ldaa    DIAGSEG
         oraa    #0x02
 L8387:
-        staa    (0x00AC)
+        staa    DIAGSEG
         staa    PIA0PRB 
         ldaa    PIA0PRA 
         oraa    #0x20
@@ -494,9 +539,9 @@ L83AA:
         ldab    #0xF7           ; tape deck REWIND
         jsr     L86E7
 L83AF:
-        clr     (0x0030)
-        clr     (0x0031)
-        clr     (0x0032)
+        clr     KEYUP
+        clr     KEYDOWN
+        clr     KEYENTER
         jsr     L9B19           ; do the random motions if enabled   
         jsr     L86A4
         bcs     L83AF
@@ -517,9 +562,9 @@ L83DB:
         jsr     LCDMSG1 
         .ascis  '   DVD  data    '
 
-        ldab    (0x0062)
+        ldab    BTNLITES
         orab    #0x80
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         ldab    #0xFB           ; tape deck PLAY
         jsr     L86E7
@@ -535,7 +580,7 @@ L83DB:
         tst     (0x007C)
         beq     L8430
         ldab    (0x0080)
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         ldab    (0x007D)
         stab    (0x0078)
@@ -553,15 +598,15 @@ L8430:
 L8440:
         tst     (0x00B8)
         beq     L8430
-        clr     (0x0030)
-        clr     (0x0031)
+        clr     KEYUP
+        clr     KEYDOWN
         bra     L844D
 L844D:
-        ldaa    (0x0049)
+        ldaa    SYNCCMD
         bne     L8454
         jmp     L85A4
 L8454:
-        clr     (0x0049)
+        clr     SYNCCMD
         cmpa    #0x31
         bne     L8463
         jsr     LA326
@@ -585,11 +630,11 @@ L847B:
 L847F:
         jsr     LA31E
         jsr     L8E95
-        clr     (0x0032)
-        clr     (0x0031)
-        clr     (0x0030)
+        clr     KEYENTER
+        clr     KEYDOWN
+        clr     KEYUP
         jsr     L99A6
-        ldab    (0x007B)
+        ldab    AVLATCH
         orab    #0x0C
         jsr     L8748   
         jmp     L81BD
@@ -643,12 +688,12 @@ L84EA:
         bne     L8505
         jsr     L9D18
         bcs     L84FC
-        clr     (0x0030)
-        clr     (0x0031)
+        clr     KEYUP
+        clr     KEYDOWN
         jmp     L85A4
 L84FC:
-        clr     (0x0030)
-        clr     (0x0031)
+        clr     KEYUP
+        clr     KEYDOWN
         jmp     L9A7F
 L8505:
         cmpa    #0x4B
@@ -697,7 +742,7 @@ L8551:
 L855C:
         cmpa    #0x4C
         bne     L8579
-        clr     (0x0049)
+        clr     SYNCCMD
         jsr     L9D18
         bcs     L8576
         jsr     LAAE8
@@ -710,7 +755,7 @@ L8576:
 L8579:
         cmpa    #0x52
         bne     L8597
-        clr     (0x0049)
+        clr     SYNCCMD
         jsr     L9D18
         bcs     L8594
         jsr     LAAE8
@@ -724,7 +769,7 @@ L8594:
 L8597:
         cmpa    #0x44
         bne     L85A4
-        clr     (0x0049)
+        clr     SYNCCMD
         jsr     LABAE
         jmp     L844D
 L85A4:
@@ -732,7 +777,7 @@ L85A4:
         bne     L85FF
         tst     (0x0079)
         bne     L85FF
-        tst     (0x0030)
+        tst     KEYUP
         bne     L85BA
         ldaa    (0x005B)
         beq     L85FF
@@ -749,26 +794,26 @@ L85BF:
         anda    #0x06
         cmpa    #0x06
         bne     L85BF
-        clr     (0x0030)
+        clr     KEYUP
         jmp     L8680
 L85D7:
-        clr     (0x0030)
-        ldab    (0x0062)
+        clr     KEYUP
+        ldab    BTNLITES
         eorb    #0x02
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         andb    #0x02
         beq     L85F4
         jsr     LAA18
         ldab    #0x1E
         jsr     DLYSECSBY100    ; delay 0.3 sec
-        clr     (0x0030)
+        clr     KEYUP
         bra     L85FF
 L85F4:
         jsr     LAA1D
         ldab    #0x1E
         jsr     DLYSECSBY100    ; delay 0.3 sec
-        clr     (0x0030)
+        clr     KEYUP
 L85FF:
         jsr     L9B19           ; do the random motions if enabled
         ldaa    PORTE
@@ -784,15 +829,15 @@ L8614:
         bne     L8630
         tst     (0x0075)
         bne     L8630
-        ldab    (0x0062)
+        ldab    BTNLITES
         andb    #0xFC
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         jsr     LAA13
         jsr     LAA1D
         jmp     L9A60
 L8630:
-        tst     (0x0031)
+        tst     KEYDOWN
         bne     L863C
         ldaa    (0x005A)
         beq     L8680
@@ -809,42 +854,44 @@ L8641:
         anda    #0x06
         cmpa    #0x06
         bne     L8641
-        clr     (0x0031)
+        clr     KEYDOWN
         bra     L8680
 L8658:
-        clr     (0x0031)
-        ldab    (0x0062)
+        clr     KEYDOWN
+        ldab    BTNLITES
         eorb    #0x01
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         andb    #0x01
         beq     L8675
         jsr     LAA0C
         ldab    #0x1E
         jsr     DLYSECSBY100    ; delay 0.3 sec
-        clr     (0x0031)
+        clr     KEYDOWN
         bra     L8680
 L8675:
         jsr     LAA13
         ldab    #0x1E
         jsr     DLYSECSBY100    ; delay 0.3 sec
-        clr     (0x0031)
+        clr     KEYDOWN
 L8680:
-        bra     L86A1           ; NEW
+        bra     L86A1           ; NEW - skip the whole tape start sequence (DVD)
+; ---- unreachable in 1.7: the 1.6 tape start sequence ----
         jsr     L86A4
         bcs     L86A1
         jmp     L86A1           ; NEW
-        clr     (0x004E)
+        clr     MOVEENA
         jsr     L99A6
         jsr     L86C4           ; Reset boards 1-10
         clrb
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         ldab    #0xFD           ; tape deck STOP
         jsr     L86E7
         ldab    #0x04           ; delay 4 secs
         jsr     DLYSECS         ;
         jmp     L847F
+; ---- end of unreachable code ----
 L86A1:
         jmp     L844D
 
@@ -853,8 +900,9 @@ L86A4:
         clr     CDTIMR5
         ldaa    #0x19
         staa    CDTIMR5+1
-        clc                     ; NEW
-        rts                     ; NEW
+        clc                     ; NEW - report the tape as started (carry clear)
+        rts                     ; NEW -   without waiting on PORTE bit 7
+; ---- unreachable in 1.7: the 1.6 tape sense check on PORTE bit 7 ----
         ldaa    PORTE
         anda    #0x80
         beq     L86B7
@@ -870,6 +918,7 @@ L86B7:
         bne     L86B7
         clc
         rts
+; ---- end of unreachable code ----
 
 ; Reset boards 1-10 at:
 ;         0x1080, 0x1084, 0x1088, 0x108c
@@ -903,7 +952,7 @@ L86C7:
 L86E7:
         psha
         jsr     L9B19           ; do the random motions if enabled
-        ldaa    (0x00AC)        ; A = diag buffer?
+        ldaa    DIAGSEG         ; A = diag buffer?
         cmpb    #0xFB           ; if bit 2 of B is 0 (PLAY)
         bne     L86F5
         anda    #0xFE           ; clear A bit 0 (top)
@@ -918,26 +967,26 @@ L86FD:
         bne     L8703
         anda    #0xF7           ; clear A bit 3 (bottom)
 L8703:
-        staa    (0x00AC)        ; update diag display buffer
+        staa    DIAGSEG         ; update diag display buffer
         staa    PIA0PRB         ; init bus based on A
         jsr     L873A           ; clock diagnostic indicator
-        ldaa    (0x007A)        ; buffer for tape deck / av switcher?
+        ldaa    DECKLAT         ; buffer for tape deck / av switcher?
         anda    #0x01           ; preserve a/v switcher bit
-        staa    (0x007A)        ; 
+        staa    DECKLAT         ;
         andb    #0xFE           ; set bits 7-1 based on B arg
-        orab    (0x007A)        
+        orab    DECKLAT
         stab    PIA0PRB         ; put that on the bus
         jsr     L8775           ; clock the tape deck
         ldab    #0x32
         jsr     DLYSECSBY100    ; delay 0.5 sec
         ldab    #0xFE
-        orab    (0x007A)        ; all tape bits off
+        orab    DECKLAT         ; all tape bits off
         stab    PIA0PRB         ; unpress tape buttons
-        stab    (0x007A)
+        stab    DECKLAT
         jsr     L8775           ; clock the tape deck
-        ldaa    (0x00AC)
+        ldaa    DIAGSEG
         oraa    #0x49           ; reset bits top,mid,bot
-        staa    (0x00AC)
+        staa    DIAGSEG
         staa    PIA0PRB 
         jsr     L873A           ; clock diagnostic indicator
         pula
@@ -955,7 +1004,7 @@ L873A:
 L8748:
         psha
         pshb
-        ldaa    (0x00AC)        ; update state machine at AC?
+        ldaa    DIAGSEG         ; update state machine at AC?
                                 ;      gfedcba
         oraa    #0x30           ; set bb11bbbb
         anda    #0xFD           ; clr bb11bb0b
@@ -972,11 +1021,11 @@ L875C:
         anda    #0xDF           ; clr bit 5 (f)
 L8762:
         staa    PIA0PRB 
-        staa    (0x00AC)
+        staa    DIAGSEG
         jsr     L873A           ; clock diagnostic indicator
         pulb
         stab    PIA0PRB 
-        stab    (0x007B)
+        stab    AVLATCH
         jsr     L8783
         pula
         rts
@@ -1001,29 +1050,29 @@ L8783:
 
 ; AVSEL1 = 0
 L8791:
-        ldaa    (0x007A)
+        ldaa    DECKLAT
         anda    #0xFE
         psha
-        ldaa    (0x00AC)
+        ldaa    DIAGSEG
         oraa    #0x04           ; clear segment C (lower right)
-        staa    (0x00AC)
+        staa    DIAGSEG
         pula
 L879D:
-        staa    (0x007A)        
+        staa    DECKLAT
         staa    PIA0PRB 
         jsr     L8775           ; AVSEL1 = low
-        ldaa    (0x00AC)
+        ldaa    DIAGSEG
         staa    PIA0PRB 
         jsr     L873A           ; clock diagnostic indicator
         rts
 
 L87AE:
-        ldaa    (0x007A)
+        ldaa    DECKLAT
         oraa    #0x01
         psha
-        ldaa    (0x00AC)
+        ldaa    DIAGSEG
         anda    #0xFB
-        staa    (0x00AC)
+        staa    DIAGSEG
         pula
         bra     L879D
 
@@ -1109,7 +1158,7 @@ L8815:
 L8832:
         ldaa    SCSR
         ldaa    SCDR
-        inc     (0x0048)        ; increment bytes received
+        inc     SYNCCNT         ; increment bytes received
         jmp     L8862           ; handle incoming data the same from SCI or SCC
 
 ; IRQ Interrupt handler, aux serial
@@ -1128,13 +1177,13 @@ L883E:
         ldaa    SCCCTRLB        ; check character available
         lsra
         bcc     L8891           ; if no char available, clear register and exit
-        inc     (0x0048)        ; increment bytes received
+        inc     SYNCCNT         ; increment bytes received
         ldaa    SCCDATAB        ; read good data byte
 
 ; handle incoming data byte
 L8862:
         jsr     SERIALW         ; echo it to serial
-        staa    (0x004A)        ; store it here
+        staa    SYNCBYTE        ; store it here
         bra     L8896
 
 ; errors reading from SCC
@@ -1178,31 +1227,31 @@ L8896:
         beq     L88DE           ; just exit
         cmpa    #0x30           ;'0'
         bcs     L88DD           ; < 0x30, exit
-        staa    (0x0012)        ; store it here
-        ldaa    (0x004D)        ; check number of '$' or '%'
+        staa    TEMP1           ; store it here
+        ldaa    SYNCESC         ; check number of '$' or '%'
         cmpa    #0x02
         bcs     L88B9           ; < 2, jump ahead
-        clr     (0x004D)        ; clear number of '$' or '%'
-        ldaa    (0x0012)
-        staa    (0x0049)        ; store the character here - character is 0x30 or higher
+        clr     SYNCESC         ; clear number of '$' or '%'
+        ldaa    TEMP1
+        staa    SYNCCMD         ; store the character here - character is 0x30 or higher
         bra     L88DD           ; exit
 L88B9:
-        tst     (0x004E)        ; is 4E 0??? (related to random motions?)
+        tst     MOVEENA         ; is 4E 0??? (related to random motions?)
         beq     L88DD           ; if so, exit
         ldaa    #0x78           ; 120
         staa    (0x0063)        ; start 12 second timer
         staa    (0x0064)        ; reset boards before next random motion
-        ldaa    (0x0012)
+        ldaa    TEMP1
         cmpa    #0x40
         bcc     L88D1           ; if char >= 0x40, jump ahead
-        staa    (0x004C)        ; store code from 0x30 to 0x3F here
-        clr     (0x004D)        ; more code to process
+        staa    SYNCBRD         ; store code from 0x30 to 0x3F here
+        clr     SYNCESC         ; more code to process
         bra     L88DD           ; go to rti
 L88D1:
         cmpa    #0x60       
         bcc     L88DD           ; if char >= 0x60, exit
-        staa    (0x004B)        ; store code from 0x40 to 0x5F here
-        clr     (0x004D)        ; more code to process
+        staa    SYNCCHAN        ; store code from 0x40 to 0x5F here
+        clr     SYNCESC         ; more code to process
         jsr     L88E5           ; jump ahead
 L88DD:
         rti
@@ -1210,11 +1259,11 @@ L88DD:
 L88DE:
         bra     L88DD           ; go to rti
 L88E0:
-        inc     (0x004D)        ; count $ or %
+        inc     SYNCESC         ; count $ or %
         bra     L88DE           ; exit
 L88E5:
-        ldab    (0x004B)        
-        ldaa    (0x004C)
+        ldab    SYNCCHAN
+        ldaa    SYNCBRD
         tst     (0x045C)        ; R12/CNR?
         beq     L88FB           ; if R12, jump ahead
         cmpa    #0x3C
@@ -1237,13 +1286,13 @@ L88FB:
         cpd     #0x374D
         beq     L8961           ; turn on 3 bits on boards 1,3,4
         ldx     #0x1080
-        ldab    (0x004C)
+        ldab    SYNCBRD
         subb    #0x30
         lsrb
         aslb
         aslb
         abx
-        ldab    (0x004B)
+        ldab    SYNCCHAN
         cmpb    #0x50
         bcc     L8960           ; if char >= 0x50, return
         cmpb    #0x47           
@@ -1263,22 +1312,22 @@ L8940:
         decb
         bne     L8940  
 L8944:
-        staa    (0x0050)
-        ldaa    (0x004C)
+        staa    BITMASK
+        ldaa    SYNCBRD
         anda    #0x01
         beq     L8954
 ; set bit to a 1 using the mask
         ldaa    0,X
-        oraa    (0x0050)
+        oraa    BITMASK
         staa    0,X
         bra     L8960
 ; set bit to 0 using the mask
 L8954:
-        ldaa    (0x0050)
+        ldaa    BITMASK
         eora    #0xFF
-        staa    (0x0050)
+        staa    BITMASK
         ldaa    0,X
-        anda    (0x0050)
+        anda    BITMASK
         staa    0,X
 L8960:
         rts
@@ -1361,16 +1410,16 @@ L89C9:
 L89DC:
         ldab    0,X
         eorb    #0xFF
-        stab    (0x0012)
+        stab    TEMP1
         ldaa    (0x1098)
-        anda    (0x0012)
+        anda    TEMP1
         staa    (0x1098)
         inx
         ldab    0,X
         eorb    #0xFF
-        stab    (0x0012)
+        stab    TEMP1
         ldaa    (0x109A)
-        anda    (0x0012)
+        anda    TEMP1
         staa    (0x109A)
         pulx
         rts
@@ -1379,16 +1428,16 @@ L89DC:
 L89FB:
         ldab    0,X
         eorb    #0xFF
-        stab    (0x0012)
+        stab    TEMP1
         ldaa    (0x109C)
-        anda    (0x0012)
+        anda    TEMP1
         staa    (0x109C)
         inx
         ldab    0,X
         eorb    #0xFF
-        stab    (0x0012)
+        stab    TEMP1
         ldaa    (0x109E)
-        anda    (0x0012)
+        anda    TEMP1
         staa    (0x109E)
         pulx
         rts
@@ -1432,30 +1481,30 @@ L8A4B:
         inx
         inx
         ldaa    #0x30
-        staa    (0x00B1)
+        staa    CVTDIGIT
         ldaa    0,Y
 L8A5B:
         cmpa    #0x64
         bcs     L8A66  
-        inc     (0x00B1)
+        inc     CVTDIGIT
         suba    #0x64
         bra     L8A5B  
 L8A66:
         psha
-        ldaa    (0x00B1)
+        ldaa    CVTDIGIT
         jsr     L8B3B
         ldaa    #0x30
-        staa    (0x00B1)
+        staa    CVTDIGIT
         pula
 L8A71:
         cmpa    #0x0A
         bcs     L8A7C  
-        inc     (0x00B1)
+        inc     CVTDIGIT
         suba    #0x0A
         bra     L8A71  
 L8A7C:
         psha
-        ldaa    (0x00B1)
+        ldaa    CVTDIGIT
         jsr     L8B3B
         pula
         adda    #0x30
@@ -1469,45 +1518,45 @@ L8A8A:
         inx
         inx
         ldaa    #0x30
-        staa    (0x00B1)
+        staa    CVTDIGIT
         ldd     0,Y     
 L8A9A:
         cpd     #0x2710
         bcs     L8AA8  
-        inc     (0x00B1)
+        inc     CVTDIGIT
         subd    #0x2710
         bra     L8A9A  
 L8AA8:
         psha
-        ldaa    (0x00B1)
+        ldaa    CVTDIGIT
         jsr     L8B3B
         ldaa    #0x30
-        staa    (0x00B1)
+        staa    CVTDIGIT
         pula
 L8AB3:
         cpd     #0x03E8
         bcs     L8AC1  
-        inc     (0x00B1)
+        inc     CVTDIGIT
         subd    #0x03E8
         bra     L8AB3  
 L8AC1:
         psha
-        ldaa    (0x00B1)
+        ldaa    CVTDIGIT
         jsr     L8B3B
         ldaa    #0x30
-        staa    (0x00B1)
+        staa    CVTDIGIT
         pula
 L8ACC:
         cpd     #0x0064
         bcs     L8ADA  
-        inc     (0x00B1)
+        inc     CVTDIGIT
         subd    #0x0064
         bra     L8ACC  
 L8ADA:
-        ldaa    (0x00B1)
+        ldaa    CVTDIGIT
         jsr     L8B3B
         ldaa    #0x30
-        staa    (0x00B1)
+        staa    CVTDIGIT
         tba
         jmp     L8A71
 ; process ~...
@@ -1573,7 +1622,7 @@ L8B3C:
         rts
 
 L8B48:
-        jsr     LA32E
+        jsr     LA32E           ; open curtains
 
         jsr     LCDMSG1 
         .ascis  'Light Diagnostic'
@@ -1603,7 +1652,7 @@ L8BB5:
         jsr     L8E95
         cmpa    #0x0D
         bne     L8BB5  
-        jsr     LA341
+        jsr     LA341           ; close curtains
         rts
 
 ; setup IRQ handlers!
@@ -1638,7 +1687,7 @@ L8BF4:
         ldaa    PORTE
         eora    #0xFF
         tab
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         bra     L8BF4  
         rts
@@ -1744,8 +1793,8 @@ L8C70:
 ; Reset LCD buffer?
 L8C7E:
         ldd     #0x0500         ; Reset LCD queue?
-        std     (0x0046)        ; write pointer
-        std     (0x0044)        ; read pointer?
+        std     LCDWPTR         ; write pointer
+        std     LCDRPTR         ; read pointer?
         rts
 
 ; write byte to LCD
@@ -1854,16 +1903,16 @@ L8D2F:
         rts
 
 L8D35:
-        clr     (0x004A)
-        clr     (0x0043)
-        ldy     (0x0046)
+        clr     SYNCBYTE
+        clr     LCDPEND
+        ldy     LCDWPTR
         ldaa    #0xC0
         bra     L8D4D
 
 L8D42:
-        clr     (0x004A)
-        clr     (0x0043)
-        ldy     (0x0046)
+        clr     SYNCBYTE
+        clr     LCDPEND
+        ldy     LCDWPTR
         ldaa    #0x80
 L8D4D:
         staa    0,Y     
@@ -1876,9 +1925,9 @@ L8D4D:
 L8D61:
         ldab    #0x0F
 L8D63:
-        ldaa    (0x004A)
+        ldaa    SYNCBYTE
         beq     L8D63  
-        clr     (0x004A)
+        clr     SYNCBYTE
         decb
         beq     L8D87  
         cmpa    #0x24
@@ -1910,11 +1959,11 @@ L8DA0:
 L8DA3:
         clr     0,Y     
         clr     1,Y     
-        sty     (0x0046)
+        sty     LCDWPTR
         ldaa    (0x0019)
-        staa    (0x004E)
+        staa    MOVEENA
         ldaa    #0x01
-        staa    (0x0043)
+        staa    LCDPEND
         rts
 
 ; display ASCII in B at location
@@ -1942,25 +1991,25 @@ L8DCE:
 
 ; Write to the LCD 1st line - extend past the end of a normal display
 LCDMSG1A:
-        ldy     (0x0046)        ; get buffer pointer
+        ldy     LCDWPTR         ; get buffer pointer
         ldaa    #0x90           ; command to set LCD RAM ptr to chr 0x10
         bra     L8DE9  
 
 ; Write to the LCD 2st line - extend past the end of a normal display
 LCDMSG2A:
-        ldy     (0x0046)        ; get buffer pointer
+        ldy     LCDWPTR         ; get buffer pointer
         ldaa    #0xD0           ; command to set LCD RAM ptr to chr 0x50
         bra     L8DE9  
 
 ; Write to the LCD 2nd line
 LCDMSG2:
-        ldy     (0x0046)        ; get buffer pointer
+        ldy     LCDWPTR         ; get buffer pointer
         ldaa    #0xC0           ; command to set LCD RAM ptr to chr 0x40
         bra     L8DE9  
 
 ; Write to the LCD 1st line
 LCDMSG1:
-        ldy     (0x0046)        ; get buffer pointer
+        ldy     LCDWPTR         ; get buffer pointer
         ldaa    #0x80           ; command to load LCD RAM ptr to chr 0x00
 
 ; Put LCD command into a buffer, 4 bytes for each entry?
@@ -1974,9 +2023,9 @@ L8DE9:
         cpy     #0x0580         ; check for buffer overflow
         bcs     L8DFD           
         ldy     #0x0500
-L8DFD:
+L8DFD:                          ; direct entry: Y = LCD buffer ptr, string follows the jsr
         pulx                    ; get start of data
-        stx     (0x0017)        ; save this here
+        stx     TEMP5           ; save this here
 L8E00:
         ldaa    0,X             ; get character
         beq     L8E3A           ; is it 00, if so jump ahead
@@ -2007,16 +2056,16 @@ L8E1D:
 L8E3A:
         pshx                    ; put SP back
         ldaa    #0x01
-        staa    (0x0043)        ; semaphore?
-        ldd     (0x0046)
+        staa    LCDPEND         ; semaphore?
+        ldd     LCDWPTR
         clr     0,Y     
         clr     1,Y     
-        sty     (0x0046)        ; save buffer pointer
+        sty     LCDWPTR         ; save buffer pointer
         rts
 
 ; buffer LCD command?
 L8E4B:
-        ldy     (0x0046)
+        ldy     LCDWPTR
         staa    0,Y     
         clr     1,Y     
         iny
@@ -2028,12 +2077,12 @@ L8E62:
         clr     0,Y     
         clr     1,Y     
         ldaa    #0x01
-        staa    (0x0043)
-        sty     (0x0046)
+        staa    LCDPEND
+        sty     LCDWPTR
         rts
 
 L8E70:
-        ldy     (0x0046)
+        ldy     LCDWPTR
         clr     0,Y     
         staa    1,Y     
         iny
@@ -2045,40 +2094,40 @@ L8E87:
         clr     0,Y     
         clr     1,Y     
         ldaa    #0x01
-        staa    (0x0043)
-        sty     (0x0046)
+        staa    LCDPEND
+        sty     LCDWPTR
         rts
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 ; Read SCD switches
 L8E95:
-        ldaa    (0x0030)
+        ldaa    KEYUP
         bne     L8EA2       ; UP - return A=0x01
-        ldaa    (0x0031)
+        ldaa    KEYDOWN
         bne     L8EAE       ; DOWN - return A=0x02
-        ldaa    (0x0032)
+        ldaa    KEYENTER
         bne     L8EBA       ; ENTER - return A=0x0D
         rts                 ; return A=0x00
 
 L8EA2:
-        clr     (0x0030)
-        clr     (0x0032)
-        clr     (0x0031)
+        clr     KEYUP
+        clr     KEYENTER
+        clr     KEYDOWN
         ldaa    #0x01
         rts
 
 L8EAE:
-        clr     (0x0031)
-        clr     (0x0030)
-        clr     (0x0032)
+        clr     KEYDOWN
+        clr     KEYUP
+        clr     KEYENTER
         ldaa    #0x02
         rts
 
 L8EBA:
-        clr     (0x0032)
-        clr     (0x0030)
-        clr     (0x0031)
+        clr     KEYENTER
+        clr     KEYUP
+        clr     KEYDOWN
         ldaa    #0x0D
         rts
 
@@ -2088,17 +2137,17 @@ L8EBA:
 L8EC6:
         ldaa    PIA0PRA 
         anda    #0x07       ; get button state
-        staa    (0x002C)
-        asl     (0x002C)
-        asl     (0x002C)
-        asl     (0x002C)
-        asl     (0x002C)
-        asl     (0x002C)    ; put in upper 3 bits of 002C 
+        staa    KEYSCAN
+        asl     KEYSCAN
+        asl     KEYSCAN
+        asl     KEYSCAN
+        asl     KEYSCAN
+        asl     KEYSCAN     ; put in upper 3 bits of KEYSCAN
         ldx     #0x0000
 L8EDF:
         cpx     #0x0003
         beq     L8F08
-        asl     (0x002C)    
+        asl     KEYSCAN
         bcs     L8EFB       ; if button not pressed, jump
         ldaa    0x2D,X
         cmpa    #0x0F       ; has it been pressed for 15
@@ -2177,7 +2226,7 @@ L8F46:
 
 L8F58:
         pshx
-        ldaa    (0x0012)
+        ldaa    TEMP1
         suba    #0x01
         ldab    #0x03
         mul
@@ -2246,9 +2295,9 @@ L8FE1:
         suba    #0x03
         asla
         asla
-        staa    (0x004B)
+        staa    SYNCCHAN
         jsr     L9504
-        staa    (0x004C)
+        staa    SYNCBRD
         cmpa    #0x0F
         bne     L8FF3  
         rts
@@ -2257,12 +2306,12 @@ L8FF3:
         cmpa    #0x08
         bls     L8FFF  
         suba    #0x08
-        ldab    (0x004B)
+        ldab    SYNCCHAN
         addb    #0x02
-        stab    (0x004B)
+        stab    SYNCCHAN
 L8FFF:
         psha
-        ldy     (0x0046)
+        ldy     LCDWPTR
         pula
         clrb
         sec
@@ -2270,15 +2319,15 @@ L9006:
         rolb
         deca
         bne     L9006  
-        stab    (0x0050)
-        ldab    (0x004B)
+        stab    BITMASK
+        ldab    SYNCCHAN
         ldx     #0x1080
         abx
         ldaa    #0x02
-        staa    (0x0012)
+        staa    TEMP1
 L9016:
         ldaa    0,X     
-        eora    (0x0050)
+        eora    BITMASK
         staa    0,X     
         tst     0,X     
         beq     L9036  
@@ -2299,7 +2348,7 @@ L9036:
         ldab    #0x0E
         jsr     L8DB5           ; display char here on LCD display
 L9044:
-        ldab    (0x0012)
+        ldab    TEMP1
         jsr     DLYSECSBY2      ; delay in half-seconds
         jsr     L8E95
         cmpa    #0x0D
@@ -2307,17 +2356,17 @@ L9044:
         bra     L9016  
         cmpa    #0x02
         bne     L9016  
-        ldaa    (0x0012)
+        ldaa    TEMP1
         cmpa    #0x06
         beq     L9016  
         inca
-        staa    (0x0012)
+        staa    TEMP1
         jsr     L8F58
         bra     L9016  
 L9064:
         ldaa    0,X     
-        oraa    (0x0050)
-        eora    (0x0050)
+        oraa    BITMASK
+        eora    BITMASK
         staa    0,X     
         ldaa    (0x00B4)
         jmp     L8F73
@@ -2357,7 +2406,7 @@ L9295:
 L92D2:
         jsr     L86C4           ; Reset boards 1-10
         clrb
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         ldaa    PIA0PRA 
         anda    #0xBF
@@ -2423,7 +2472,7 @@ L935B:
         bne     L9373  
         jsr     L8B48
         clrb
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         ldaa    PIA0PRA 
         anda    #0xBF
@@ -2510,15 +2559,15 @@ L9504:
         ldaa    #0x01
         staa    (0x00A6)
         staa    (0x00A7)
-        stx     (0x0012)
+        stx     TEMP1
         bra     L9517  
         ldaa    #0x01
         staa    (0x00A7)
         clr     (0x00A6)
-        stx     (0x0012)
+        stx     TEMP1
 L9517:
-        clr     (0x0016)
-        ldy     (0x0046)
+        clr     TEMP4
+        ldy     LCDWPTR
         tst     (0x00A6)
         bne     L9529  
         jsr     L8CF2
@@ -2541,7 +2590,7 @@ L9544:
         ldaa    0,X     
         bpl     L954C  
         ldab    #0x01
-        stab    (0x0016)
+        stab    TEMP4
 L954C:
         cmpa    #0x2C
         beq     L956E  
@@ -2554,23 +2603,23 @@ L954C:
         bcs     L9566  
         ldy     #0x0500
 L9566:
-        tst     (0x0016)
+        tst     TEMP4
         bne     L956E  
         inx
         bra     L9544  
 L956E:
         inx
         ldaa    #0x01
-        staa    (0x0043)
+        staa    LCDPEND
         clr     0,Y     
         clr     1,Y     
-        sty     (0x0046)
+        sty     LCDWPTR
 L957C:
         jsr     L8E95
         beq     L957C  
         cmpa    #0x02
         bne     L958F  
-        tst     (0x0016)
+        tst     TEMP4
         bne     L958F  
         inc     (0x00A7)
         bra     L9517  
@@ -2578,14 +2627,14 @@ L958F:
         cmpa    #0x01
         bne     L95B3  
         ldy     (0x0014)
-        cpy     (0x0012)
+        cpy     TEMP1
         bls     L957C  
         dec     (0x00A7)
         ldx     (0x0014)
         dex
 L95A1:
         dex
-        cpx     (0x0012)
+        cpx     TEMP1
         bne     L95A9  
         jmp     L9517
 L95A9:
@@ -2649,8 +2698,8 @@ L9675:
 L9697:
         cmpa    #0x0C
         bne     L96BC  
-        clr     (0x0401)
-        clr     (0x042B)
+        clr     RNDENA1
+        clr     RNDENA2
 
         jsr     LCDMSG1 
         .ascis  'All Rnd Cleared!'
@@ -2672,9 +2721,9 @@ L96C7:
         rolb
         deca
         bne     L96C7  
-        stab    (0x0012)
+        stab    TEMP1
         eorb    #0xFF
-        stab    (0x0013)
+        stab    TEMP2
 L96D1:
         ldd     #0x2034         ;' '
         jsr     L8DB5           ; display char here on LCD display
@@ -2682,23 +2731,22 @@ L96D1:
         pshb
         tstb
         beq     L96E1  
-        ldaa    (0x042B)
+        ldaa    RNDENA2
         bra     L96E4  
 L96E1:
-        ldaa    (0x0401)
+        ldaa    RNDENA1
 L96E4:
-        anda    (0x0012)
+        anda    TEMP1
         beq     L96F2  
-        ldy     (0x0046)
-        jsr     L8DFD
-        clra
-        ldx     0x20,X
-        dex
+        ldy     LCDWPTR
+        jsr     L8DFD           ; show inline string at Y
+        .ascis  'On'
+        bra     L96FB           ; skip the 'Off'
 L96F2:
-        ldy     (0x0046)
-        jsr     L8DFD
-        clra
-        ror     0xE6,X
+        ldy     LCDWPTR
+        jsr     L8DFD           ; show inline string at Y
+        .ascis  'Off'
+L96FB:
         ldd     #0x2034         ;' '
         jsr     L8DB5           ; display char here on LCD display
 L9701:
@@ -2710,20 +2758,19 @@ L9701:
         pshb
         tstb
         beq     L9719           ; if B=0, modify 0401 mask  
-        ldaa    (0x042B)        ; else modify 042B mask
-        oraa    (0x0012)
-        staa    (0x042B)
+        ldaa    RNDENA2         ; else modify 042B mask
+        oraa    TEMP1
+        staa    RNDENA2
         bra     L9721  
 L9719:
-        ldaa    (0x0401)
-        oraa    (0x0012)
-        staa    (0x0401)
+        ldaa    RNDENA1
+        oraa    TEMP1
+        staa    RNDENA1
 L9721:
-        ldy     (0x0046)
-        jsr     L8DFD
-        clra
-        jmp     0xA0,X
-        bra     L96D1  
+        ldy     LCDWPTR
+        jsr     L8DFD           ; show inline string at Y
+        .ascis  'On '
+        bra     L96D1
 L972C:
         cmpa    #0x02
         bne     L9753  
@@ -2731,19 +2778,18 @@ L972C:
         pshb
         tstb
         beq     L973F  
-        ldaa    (0x042B)
-        anda    (0x0013)
-        staa    (0x042B)
+        ldaa    RNDENA2
+        anda    TEMP2
+        staa    RNDENA2
         bra     L9747  
 L973F:
-        ldaa    (0x0401)
-        anda    (0x0013)
-        staa    (0x0401)
+        ldaa    RNDENA1
+        anda    TEMP2
+        staa    RNDENA1
 L9747:
-        ldy     (0x0046)
-        jsr     L8DFD
-        clra
-        ror     0xE6,X
+        ldy     LCDWPTR
+        jsr     L8DFD           ; show inline string at Y
+        .ascis  'Off'
         jmp     L96D1
 L9753:
         cmpa    #0x0D
@@ -2764,21 +2810,21 @@ L9766:
         abx
         cpy     #0x0000
         bne     L9766  
-        stx     (0x0017)        ; store rom checksum here
-        ldaa    (0x0017)        ; get high byte of checksum
+        stx     TEMP5           ; store rom checksum here
+        ldaa    TEMP5           ; get high byte of checksum
         jsr     L979B           ; convert it to 2 hex chars
-        ldaa    (0x0012)
+        ldaa    TEMP1
         ldab    #0x33
         jsr     L8DB5           ; display char 1 here on LCD display
-        ldaa    (0x0013)
+        ldaa    TEMP2
         ldab    #0x34
         jsr     L8DB5           ; display char 2 here on LCD display
-        ldaa    (0x0018)        ; get low byte of checksum
+        ldaa    TEMP5+1         ; get low byte of checksum
         jsr     L979B           ; convert it to 2 hex chars
-        ldaa    (0x0012)
+        ldaa    TEMP1
         ldab    #0x35
         jsr     L8DB5           ; display char 1 here on LCD display
-        ldaa    (0x0013)
+        ldaa    TEMP2
         ldab    #0x36
         jsr     L8DB5           ; display char 2 here on LCD display
         rts
@@ -2792,7 +2838,7 @@ L979B:
         bls     L97A6  
         adda    #0x07
 L97A6:
-        staa    (0x0013)
+        staa    TEMP2
         pula
         anda    #0xF0
         lsra
@@ -2804,7 +2850,7 @@ L97A6:
         bls     L97B7  
         adda    #0x07
 L97B7:
-        staa    (0x0012)
+        staa    TEMP1
         rts
 
 L97BA:
@@ -2829,12 +2875,12 @@ L97DB:
         jsr     LA313
         jsr     LAADB
         ldaa    #0x01
-        staa    (0x004E)
+        staa    MOVEENA
         staa    (0x0076)
         clr     (0x0075)
         clr     (0x0077)
         jsr     L87AE
-        ldab    (0x007B)
+        ldab    AVLATCH
         orab    #0x20
         andb    #0xF7
         jsr     L8748   
@@ -2843,8 +2889,8 @@ L9802:
         clr     (0x0076)
         clr     (0x0075)
         clr     (0x0077)
-        clr     (0x004E)
-        ldab    (0x007B)
+        clr     MOVEENA
+        ldab    AVLATCH
         orab    #0x0C
         jsr     L8748
 L9815:
@@ -2855,8 +2901,8 @@ L9815:
         jmp     L844D
 L9824:
         jsr     L9C51           ; Reset random motions, init board 7/8 bits
-        clr     (0x004E)
-        ldab    (0x007B)
+        clr     MOVEENA
+        ldab    AVLATCH
         orab    #0x24
         andb    #0xF7
         jsr     L8748   
@@ -2870,7 +2916,7 @@ L983C:
         staa    (0x108A)
         tst     (0x00AF)
         bne     L98AD  
-        ldaa    (0x0062)
+        ldaa    BTNLITES
         anda    #0x01
         beq     L98AD  
         ldab    #0xFD           ; tape deck STOP
@@ -2882,15 +2928,15 @@ L983C:
         clr     (0x005A)
 L9864:
         jsr     L9B19           ; do the random motions if enabled
-        tst     (0x0031)
+        tst     KEYDOWN
         bne     L9870  
         ldaa    (0x005A)
         beq     L9889  
 L9870:
-        clr     (0x0031)
-        ldab    (0x0062)
+        clr     KEYDOWN
+        ldab    BTNLITES
         andb    #0xFE
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         jsr     LAA13
         ldab    #0xFB           ; tape deck PLAY
@@ -2900,9 +2946,9 @@ L9870:
 L9889:
         ldd     CDTIMR1
         bne     L9864  
-        ldab    (0x0062)
+        ldab    BTNLITES
         eorb    #0x01
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         andb    #0x01
         bne     L989F  
@@ -2921,7 +2967,7 @@ L98AD:
         beq     L98B5  
         jmp     L9939
 L98B5:
-        ldaa    (0x0062)
+        ldaa    BTNLITES
         anda    #0x02
         beq     L9909  
         tst     (0x00AF)
@@ -2941,16 +2987,16 @@ L98D4:
         ldaa    #0x78
         staa    (0x0063)
         staa    (0x0064)
-        ldab    (0x0062)
+        ldab    BTNLITES
         andb    #0xF7
         orab    #0x02
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         jsr     LAA18
         ldaa    #0x01
-        staa    (0x004E)
+        staa    MOVEENA
         staa    (0x0075)
-        ldab    (0x007B)
+        ldab    AVLATCH
         andb    #0xDF
         jsr     L8748   
         jsr     L87AE
@@ -2958,10 +3004,10 @@ L98D4:
         jsr     LAADB
         bra     L9939  
 L9909:
-        ldab    (0x0062)
+        ldab    BTNLITES
         andb    #0xF5
         orab    #0x40
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         jsr     LAA1D
         tst     (0x00AF)
@@ -2970,11 +3016,11 @@ L9909:
         stab    (0x00B6)
 L9920:
         jsr     L9C51           ; Reset random motions, init board 7/8 bits
-        clr     (0x004E)
+        clr     MOVEENA
         clr     (0x0075)
         ldaa    #0x01
         staa    (0x0077)
-        ldab    (0x007B)
+        ldab    AVLATCH
         orab    #0x24
         andb    #0xF7
         jsr     L8748   
@@ -2985,75 +3031,75 @@ L9939:
 L993F:
         clr     (0x0077)
         jsr     L9C51           ; Reset random motions, init board 7/8 bits
-        clr     (0x004E)
-        ldab    (0x0062)
+        clr     MOVEENA
+        ldab    BTNLITES
         andb    #0xBF
         tst     (0x0075)
         beq     L9953  
         andb    #0xFD
 L9953:
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         jsr     LAA1D
         clr     (0x005B)
         jsr     L87AE
-        ldab    (0x007B)
+        ldab    AVLATCH
         orab    #0x20
         jsr     L8748   
         clr     (0x0075)
         clr     (0x0076)
         jmp     L9815
 L9971:
-        ldab    (0x007B)
+        ldab    AVLATCH
         andb    #0xFB
         jsr     L8748   
         jmp     L85A4
 L997B:
-        ldab    (0x007B)
+        ldab    AVLATCH
         orab    #0x04
         jsr     L8748   
         jmp     L85A4
 L9985:
-        ldab    (0x007B)
+        ldab    AVLATCH
         andb    #0xF7
         jsr     L8748   
         jmp     L85A4
 L998F:
         tst     (0x0077)
         bne     L999B
-        ldab    (0x007B)
+        ldab    AVLATCH
         orab    #0x08
         jsr     L8748   
 L999B:
         jmp     L85A4
 L999E:
-        ldab    (0x007B)
+        ldab    AVLATCH
         andb    #0xF3
         jsr     L8748   
         rts
 
 ; main2
 L99A6:
-        ldab    (0x007B)
+        ldab    AVLATCH
         andb    #0xDF           ; clear bit 5
         jsr     L8748
         jsr     L8791   
         rts
 
 L99B1:
-        ldab    (0x007B)
+        ldab    AVLATCH
         orab    #0x20
         jsr     L8748   
         jsr     L87AE
         rts
 
-        ldab    (0x007B)
+        ldab    AVLATCH
         andb    #0xDF
         jsr     L8748   
         jsr     L87AE
         rts
 
-        ldab    (0x007B)
+        ldab    AVLATCH
         orab    #0x20
         jsr     L8748   
         jsr     L8791   
@@ -3072,23 +3118,23 @@ L99D9:
         tba                     ; (0E20)*10 into A
         ldab    #0x64
         mul
-        std     (0x0017)        ; (0E20)*1000 into 17:18
+        std     TEMP5           ; (0E20)*1000 into 17:18
         ldaa    1,X
         suba    #0x30
         ldab    #0x64
         mul
-        addd    (0x0017)
-        std     (0x0017)        ; (0E20)*1000+(0E21)*100 into 17:18
+        addd    TEMP5
+        std     TEMP5           ; (0E20)*1000+(0E21)*100 into 17:18
         ldaa    2,X     
         suba    #0x30
         ldab    #0x0A
         mul
-        addd    (0x0017)    
-        std     (0x0017)        ; (0E20)*1000+(0E21)*100+(0E22)*10 into 17:18
+        addd    TEMP5
+        std     TEMP5           ; (0E20)*1000+(0E21)*100+(0E22)*10 into 17:18
         clra
         ldab    3,X     
         subb    #0x30
-        addd    (0x0017)    
+        addd    TEMP5
         std     (0x029C)        ; (0E20)*1000+(0E21)*100+(0E22)*10+(0E23) into (029C:029D)
         ldx     #0x0E20
 L9A0C:
@@ -3137,13 +3183,13 @@ L9A4A:
 L9A60:
         ldaa    #0x01
         staa    (0x00B5)
-        ldaa    (0x004E)
+        ldaa    MOVEENA
         staa    (0x007F)
-        ldaa    (0x0062)
+        ldaa    BTNLITES
         staa    (0x0080)
-        ldaa    (0x007B)
+        ldaa    AVLATCH
         staa    (0x0081)
-        ldaa    (0x007A)
+        ldaa    DECKLAT
         staa    (0x0082)
         ldaa    (0x0078)
         staa    (0x007D)
@@ -3153,7 +3199,7 @@ L9A60:
 L9A7F:
         ldab    #0xEF           ; tape deck EJECT
         jsr     L86E7
-        ldab    (0x007B)
+        ldab    AVLATCH
         orab    #0x0C
         andb    #0xDF
         jsr     L8748   
@@ -3176,9 +3222,9 @@ L9AA4:
         std     CDTIMR2
 L9AB8:
         jsr     L9B19           ; do the random motions if enabled
-        ldab    (0x0062)
+        ldab    BTNLITES
         eorb    #0x04
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         ldab    PIA0PRA 
         eorb    #0x08
@@ -3194,9 +3240,9 @@ L9AB8:
         beq     L9AE3  
         bra     L9AB8  
 L9AE3:
-        ldab    (0x0062)
+        ldab    BTNLITES
         andb    #0xFB
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         jsr     LA354
         ldab    #0xFB           ; tape deck PLAY
@@ -3209,10 +3255,10 @@ L9AF7:
         clr     (0x0078)
         clr     (0x0025)
         clr     (0x0026)
-        clr     (0x004E)
-        clr     (0x0030)        ; clear SCD key states
-        clr     (0x0031)
-        clr     (0x0032)
+        clr     MOVEENA
+        clr     KEYUP           ; clear SCD key states
+        clr     KEYDOWN
+        clr     KEYENTER
         clr     (0x00AF)
         rts
 
@@ -3220,7 +3266,7 @@ L9AF7:
 L9B19:
         psha
         pshb
-        ldaa    (0x004E)
+        ldaa    MOVEENA
         beq     L9B36           ; go to 0401 logic
         ldaa    (0x0063)        ; check countdown timer
         bne     L9B33           ; exit
@@ -3242,27 +3288,27 @@ L9B33:
 ; 
 ; do subroutines based on bits 0-4 of 0x0401?
 L9B36:
-        ldaa    (0x0401)
+        ldaa    RNDENA1
         anda    #0x01
         beq     L9B40  
         jsr     L9B6B           ; bit 0 routine
 L9B40:
-        ldaa    (0x0401)
+        ldaa    RNDENA1
         anda    #0x02
         beq     L9B4A  
         jsr     L9B99           ; bit 1 routine
 L9B4A:
-        ldaa    (0x0401)
+        ldaa    RNDENA1
         anda    #0x04
         beq     L9B54  
         jsr     L9BC7           ; bit 2 routine
 L9B54:
-        ldaa    (0x0401)
+        ldaa    RNDENA1
         anda    #0x08
         beq     L9B5E  
         jsr     L9BF5           ; bit 3 routine
 L9B5E:
-        ldaa    (0x0401)
+        ldaa    RNDENA1
         anda    #0x10
         beq     L9B68  
         jsr     L9C23           ; bit 4 routine
@@ -3421,7 +3467,7 @@ L9C51:
         clr     (0x109E)
 
         ; if bit 5 of 0401 is set, turn on 3 bits on board 8
-        ldaa    (0x0401)
+        ldaa    RNDENA1
         anda    #0x20
         beq     L9C9D
         ldaa    (0x109C)
@@ -3429,7 +3475,7 @@ L9C51:
         staa    (0x109C)
         ; if bit 6 of 0401 is set, turn on 3 bits on board 8
 L9C9D:
-        ldaa    (0x0401)
+        ldaa    RNDENA1
         anda    #0x40
         beq     L9CB4  
         ldaa    (0x109C)
@@ -3440,7 +3486,7 @@ L9C9D:
         staa    (0x109E)
         ; if bit 7 of 0401 is set, turn on 3 bits on board 8
 L9CB4:
-        ldaa    (0x0401)
+        ldaa    RNDENA1
         anda    #0x80
         beq     L9CC3  
         ldaa    (0x109C)
@@ -3449,7 +3495,7 @@ L9CB4:
 
 L9CC3:
         ; if bit 0 of 042B is set, turn on 1 bit on board 7
-        ldaa    (0x042B)
+        ldaa    RNDENA2
         anda    #0x01
         beq     L9CD2  
         ldaa    (0x109A)
@@ -3457,7 +3503,7 @@ L9CC3:
         staa    (0x109A)
 L9CD2:
         ; if bit 1 of 042B is set, turn on 1 bit on board 8
-        ldaa    (0x042B)
+        ldaa    RNDENA2
         anda    #0x02
         beq     L9CE1  
         ldaa    (0x109E)
@@ -3465,7 +3511,7 @@ L9CD2:
         staa    (0x109E)
 L9CE1:
         ; if bit 2 of 042B is set, turn on 1 bit on board 8
-        ldaa    (0x042B)
+        ldaa    RNDENA2
         anda    #0x04
         beq     L9CF0  
         ldaa    (0x109E)
@@ -3489,13 +3535,18 @@ L9D28N:
         .ascis  'Diagnostics     '      ; NEW
         rts                             ; NEW
 
+; NEW - the 1.6 showtape check is replaced by a stub that always
+;       reports a valid tape (carry clear) and sets (0x00B8) = 1
 L9D18:
         clc                             ; NEW
         ldab    #0x01                   ; NEW
         stab    (0x00B8)                ; NEW
         rts                             ; NEW
 
-        staa    (0x0049)
+; ---- unreachable in 1.7: the rest of the 1.6 showtape check ----
+; It waited 30 secs for a tape type command (A,K,O,P,L,R -> 0x0298),
+; read 3 code bytes into 0x0299-0x029B and validated them with L9DF5
+        staa    SYNCCMD
         clr     (0x00B8)
         jsr     L8D03
         ldaa    #0x2A           ;'*'
@@ -3505,7 +3556,7 @@ L9D18:
         std     CDTIMR1
 L9D2C:
         jsr     L9B19           ; do the random motions if enabled
-        ldaa    (0x0049)
+        ldaa    SYNCCMD
         cmpa    #0x41
         beq     L9D39  
         cmpa    #0x4B
@@ -3551,17 +3602,17 @@ L9D71:
         jsr     L8DB5           ; display char here on LCD display
         bra     L9DEA  
 L9D7E:
-        clr     (0x0049)
+        clr     SYNCCMD
         ldaa    #0x2A           ;'*'
         ldab    #0x29
         jsr     L8DB5           ; display char here on LCD display
-        clr     (0x004A)
+        clr     SYNCBYTE
         ldx     #0x0299
 L9D8E:
         jsr     L9B19           ; do the random motions if enabled
-        ldaa    (0x004A)
+        ldaa    SYNCBYTE
         beq     L9D8E  
-        clr     (0x004A)
+        clr     SYNCBYTE
         anda    #0x3F
         staa    0,X     
         inx
@@ -3615,20 +3666,20 @@ L9DF5:
         ldx     #0x00A8
 L9DFF:
         jsr     L9B19           ; do the random motions if enabled
-        ldaa    (0x004A)
+        ldaa    SYNCBYTE
         beq     L9DFF  
-        clr     (0x004A)
+        clr     SYNCBYTE
         staa    0,X     
         inx
         cpx     #0x00AA
         bne     L9DFF  
         jsr     L9EFA
         ldx     #0x0299
-        clr     (0x0013)
+        clr     TEMP2
 L9E1A:
         ldaa    0,X     
-        adda    (0x0013)
-        staa    (0x0013)
+        adda    TEMP2
+        staa    TEMP2
         inx
         cpx     #0x029C
         bne     L9E1A  
@@ -3695,6 +3746,7 @@ L9E80:
         ldaa    (0x029B)
         staa    0,X     
         rts
+; ---- end of unreachable code ----
 
 ; reset R counts
 L9E92:
@@ -3747,6 +3799,7 @@ L9EED:
         bne     L9EED  
         rts
 
+; ---- unreachable in 1.7: only called by the 1.6 showtape check ----
 L9EFA:
         ldaa    (0x00A8)
         jsr     L9F0F
@@ -3754,10 +3807,10 @@ L9EFA:
         asla
         asla
         asla
-        staa    (0x0013)
+        staa    TEMP2
         ldaa    (0x00A9)
         jsr     L9F0F
-        adda    (0x0013)
+        adda    TEMP2
         staa    (0x00A8)
         rts
 
@@ -3772,6 +3825,7 @@ L9F15:
 L9F1B:
         suba    #0x30
         rts
+; ---- end of unreachable code ----
 
 ; different behavior based on serial number
 L9F1E:
@@ -3803,25 +3857,25 @@ L9F4D:
 ; Generate a random 5-digit code in 0x0290-0x0294, and display to user
 
         ldx     #0x0290
-        clr     (0x0016)        ; 0x00
+        clr     TEMP4           ; 0x00
 L9F61:
         ldaa    #0x41           ; 'A'
 L9F63:
-        staa    (0x0015)        ; 0x41
+        staa    TEMP3           ; 0x41
         jsr     L8E95           ; read SCD keys
         cmpa    #0x0D
         bne     L9F7D
-        ldaa    (0x0015)
+        ldaa    TEMP3
         staa    0,X     
         inx
         jsr     L8C98
-        ldaa    (0x0016)
+        ldaa    TEMP4
         inca
-        staa    (0x0016)
+        staa    TEMP4
         cmpa    #0x05
         beq     L9F86  
 L9F7D:
-        ldaa    (0x0015)
+        ldaa    TEMP3
         inca
         cmpa    #0x5B           ; '['
         beq     L9F61  
@@ -3834,49 +3888,49 @@ L9F86:
 
         ldx     #0x0288
         ldaa    #0x41           ; 'A'
-        staa    (0x0016)
+        staa    TEMP4
         ldaa    #0xC5           ; 
-        staa    (0x0015)
+        staa    TEMP3
 L9F99:
-        ldaa    (0x0015)
+        ldaa    TEMP3
         jsr     L8C86           ; write byte to LCD
-        ldaa    (0x0016)
+        ldaa    TEMP4
         jsr     L8C98
 L9FA3:
         jsr     L8E95
         beq     L9FA3  
         cmpa    #0x0D
         bne     L9FBC  
-        ldaa    (0x0016)
+        ldaa    TEMP4
         staa    0,X     
         inx
-        ldaa    (0x0015)
+        ldaa    TEMP3
         inca
-        staa    (0x0015)
+        staa    TEMP3
         cmpa    #0xCA
         beq     L9FE2  
         bra     L9F99  
 L9FBC:
         cmpa    #0x01
         bne     L9FCF  
-        ldaa    (0x0016)
+        ldaa    TEMP4
         inca
-        staa    (0x0016)
+        staa    TEMP4
         cmpa    #0x5B
         bne     L9F99  
         ldaa    #0x41
-        staa    (0x0016)
+        staa    TEMP4
         bra     L9F99  
 L9FCF:
         cmpa    #0x02
         bne     L9FA3  
-        ldaa    (0x0016)
+        ldaa    TEMP4
         deca
-        staa    (0x0016)
+        staa    TEMP4
         cmpa    #0x40
         bne     L9F99  
         ldaa    #0x5A
-        staa    (0x0016)
+        staa    TEMP4
         bra     L9F99  
 L9FE2:
         jsr     LA001           ; validate
@@ -3935,16 +3989,16 @@ LA001:
         ; put some of the original bits into 0x0015/0x0016
         ldaa    (0x0294)
         anda    #0x17
-        staa    (0x0015)
+        staa    TEMP3
         ldaa    (0x0290)
         anda    #0x17
-        staa    (0x0016)
+        staa    TEMP4
         ; do some eoring with these bits
         ldx     #0x0280
 LA065:
         ldaa    0,X
-        eora    (0x0015)
-        eora    (0x0016)
+        eora    TEMP3
+        eora    TEMP4
         staa    0,X
         inx
         cpx     #0x0285
@@ -4022,7 +4076,7 @@ LA0C6:
 LA0E9:
         ldab    #0x01
         jsr     DLYSECSBY2      ; delay 0.5 sec
-        clr     (0x004E)
+        clr     MOVEENA
         ldab    #0xD3
         jsr     L8748   
         jsr     L87AE
@@ -4035,22 +4089,22 @@ LA0E9:
         .ascis  'UP to clear bits'
 
         clrb
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         ldaa    PIA0PRA 
         anda    #0xBF
         staa    PIA0PRA 
         jsr     L8E95
-        clr     (0x0048)
-        clr     (0x0049)
+        clr     SYNCCNT
+        clr     SYNCCMD
         jsr     L86C4           ; Reset boards 1-10
         ldaa    #0x28
         staa    (0x0063)
         ldab    #0xFD           ; tape deck STOP
         jsr     L86E7
-        jsr     LA32E
+        jsr     LA32E           ; open curtains
         inc     (0x0076)
-        clr     (0x0032)
+        clr     KEYENTER
 LA14B:
         jsr     L8E95
         cmpa    #0x0D
@@ -4065,18 +4119,18 @@ LA155:
         addd    #0x0001
         std     (0x041A)
         jsr     L86C4           ; Reset boards 1-10
-        inc     (0x004E)
+        inc     MOVEENA
         ldab    #0xD3
         jsr     L8748   
         jsr     L87AE
 LA175:
-        ldaa    (0x0049)
+        ldaa    SYNCCMD
         cmpa    #0x43
         bne     LA181  
-        clr     (0x0049)
-        clr     (0x0048)
+        clr     SYNCCMD
+        clr     SYNCCNT
 LA181:
-        ldaa    (0x0048)
+        ldaa    SYNCCNT
         cmpa    #0xC8
         bcs     LA1A6  
         ldd     (0x029C)
@@ -4085,7 +4139,7 @@ LA181:
         ldab    #0xEF           ; tape deck EJECT
         jsr     L86E7
         jsr     L86C4           ; Reset boards 1-10
-        clr     (0x004E)
+        clr     MOVEENA
         clr     (0x0076)
         ldab    #0x0A
         jsr     DLYSECSBY2      ; delay 5 sec
@@ -4109,7 +4163,7 @@ LA1BD:
         jmp     LA175
 LA1C4:
         clr     (0x0076)
-        clr     (0x004E)
+        clr     MOVEENA
         ldab    #0xDF
         jsr     L8748   
         jsr     L8791   
@@ -4302,21 +4356,23 @@ LA31E:
         bra     LA319
 
 LA326:
-        ldaa    (0x004E)
+        ldaa    MOVEENA
         staa    (0x0019)
-        clr     (0x004E)
+        clr     MOVEENA
         rts
 
+; open curtains
 LA32E:
         ldaa    (0x1086)
-        oraa    #0x15
+        oraa    #0x15           ; xxx1x1x1
         staa    (0x1086)
         ldab    #0x01
         jsr     DLYSECSBY2      ; delay 0.5 sec
-        anda    #0xEA
+        anda    #0xEA           ; xxx0x0x0
         staa    (0x1086)
         rts
 
+; close curtains
 LA341:
         ldaa    (0x1086)
         oraa    #0x2A           ; xx1x1x1x
@@ -4340,7 +4396,7 @@ LA354:
 
 ;'$' command goes here?
 LA366:
-        clr     (0x004E)
+        clr     MOVEENA
         jsr     L86C4           ; Reset boards 1-10
         clr     (0x042A)
 
@@ -4371,16 +4427,16 @@ LA495:
         bcc     LA495  
         cmpa    #0x43           ;'C'
         bne     LA4A7  
-        clr     (0x0401)        ;clear random
-        clr     (0x042B)
+        clr     RNDENA1         ;clear random
+        clr     RNDENA2
         jmp     LA514
 LA4A7:
         cmpa    #0x35           ;'5'
         bne     LA4B8  
-        ldaa    (0x0401)        ;5 character random
+        ldaa    RNDENA1         ;5 character random
         anda    #0x7F
         oraa    #0x7F
-        staa    (0x0401)
+        staa    RNDENA1
         jmp     LA514
 LA4B8:
         cmpa    #0x4C           ;'L'
@@ -4482,7 +4538,7 @@ LA565:
         rts
 LA572:
         ldaa    #0x08
-        staa    (0x0015)
+        staa    TEMP3
         jsr     L86C4           ; Reset boards 1-10
         ldaa    #0x01
 LA57B:
@@ -4505,13 +4561,13 @@ LA57B:
         jsr     LA652
         rola
         psha
-        ldab    (0x0015)
+        ldab    TEMP3
         decb
-        stab    (0x0015)
+        stab    TEMP3
         jsr     DIAGDGT         ; write digit to the diag display
         pshb
         ldab    #0x27
-        ldaa    (0x0015)
+        ldaa    TEMP3
         clc
         adca    #0x30
         jsr     L8DB5           ; display char here on LCD display
@@ -4520,7 +4576,7 @@ LA57B:
         tstb
         bne     LA57B  
         ldaa    #0x08
-        staa    (0x0015)
+        staa    TEMP3
         jsr     L86C4           ; Reset boards 1-10
         ldaa    #0x01
 LA5C9:
@@ -4536,19 +4592,19 @@ LA5C9:
         jsr     LA652
         rola
         psha
-        ldab    (0x0015)
+        ldab    TEMP3
         decb
-        stab    (0x0015)
+        stab    TEMP3
         jsr     DIAGDGT         ; write digit to the diag display
         pshb
         ldab    #0x27
-        ldaa    (0x0015)
+        ldaa    TEMP3
         clc
         adca    #0x30
         jsr     L8DB5           ; display char here on LCD display
         pulb
         pula
-        tst     (0x0015)
+        tst     TEMP3
         bne     LA5C9  
         jsr     L86C4           ; Reset boards 1-10
         ldx     #0x1080
@@ -4663,7 +4719,7 @@ LA855:
         rts
 
 LA86A:
-        jsr     LA32E
+        jsr     LA32E           ; open curtains
 
         jsr     LCDMSG1 
         .ascis  '    Warm-Up  '
@@ -4679,10 +4735,10 @@ LA895:
         jsr     DLYSECSBY2      ; delay 1 sec
         ldx     #LA65D
         ldab    #0x05
-        stab    (0x0012)
+        stab    TEMP1
 LA8A4:
         ldab    #0x08
-        stab    (0x0013)
+        stab    TEMP2
         jsr     LA941
         jsr     LA94C
         ldab    #0x02
@@ -4694,7 +4750,7 @@ LA8B3:
         inx
         inx
         psha
-        inc     (0x004C)
+        inc     SYNCBRD
         pshx
         jsr     L88E5
         pulx
@@ -4706,7 +4762,7 @@ LA8B3:
         jsr     L8DB5           ; display char here on LCD display
         ldd     #0x200E         ;' '
         jsr     L8DB5           ; display char here on LCD display
-        dec     (0x004C)
+        dec     SYNCBRD
         pula
         psha
         ldab    #0x64
@@ -4748,11 +4804,11 @@ LA91C:
         ldd     CDTIMR5
         bne     LA91C  
         jsr     LA855
-        inc     (0x004B)
-        ldaa    (0x004B)
+        inc     SYNCCHAN
+        ldaa    SYNCCHAN
         cmpa    #0x48
         bcs     LA8B3  
-        ldaa    (0x004C)
+        ldaa    SYNCBRD
         cmpa    #0x34
         beq     LA935  
         jmp     LA8A4
@@ -4760,16 +4816,16 @@ LA935:
         ldab    #0x02
         jsr     DLYSECSBY2      ; delay 1 sec
         jsr     L86C4           ; Reset boards 1-10
-        jsr     LA341
+        jsr     LA341           ; close curtains
         rts
 
 LA941:
         ldaa    0,X     
         inx
         inx
-        staa    (0x004C)
+        staa    SYNCBRD
         ldaa    #0x40
-        staa    (0x004B)
+        staa    SYNCCHAN
         rts
 
 LA94C:
@@ -4820,7 +4876,7 @@ LA97C:
         bhi     LAA0B  
 LA994:
         ldab    #0x40
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT 
         ldab    #0x64           ; delay 1 sec
         jsr     DLYSECSBY100
@@ -4833,7 +4889,7 @@ LA994:
         jsr     LCDMSG2 
         .ascis  'programming mode'
 
-        jsr     LA32E
+        jsr     LA32E           ; open curtains
         jsr     L999E
         jsr     L99B1
         ldx     #0x2000
@@ -5114,11 +5170,11 @@ LABA3:
         rts
 
 LABAE:
-        clr     (0x004A)
+        clr     SYNCBYTE
         ldd     #0x0064
         std     CDTIMR5
 LABB6:
-        ldaa    (0x004A)
+        ldaa    SYNCBYTE
         bne     LABC2  
         jsr     L9B19           ; do the random motions if enabled
         ldd     CDTIMR5
@@ -5166,9 +5222,9 @@ LABCC:
         bne     LABFC           ; no, keep going
         clr     (0x0025)        ; reset 25/26
         clr     (0x0026)
-        ldab    (0x0062)        ; and toggle bit 3 of 62
+        ldab    BTNLITES        ; and toggle bit 3 of 62
         eorb    #0x08
-        stab    (0x0062)
+        stab    BTNLITES
         jsr     BUTNLIT         ; and toggle the "special" button light
 
 ; 
@@ -5247,9 +5303,9 @@ LAC47:
 ; LCD update???
 
 LAC59:
-        ldaa    (0x0043)
+        ldaa    LCDPEND
         beq     LACB2  
-        ldx     (0x0044)
+        ldx     LCDRPTR
         ldaa    0,X     
         beq     LAC86  
         staa    PORTA  
@@ -5266,7 +5322,7 @@ LAC59:
         bcs     LAC82  
         ldx     #0x0500
 LAC82:
-        stx     (0x0044)
+        stx     LCDRPTR
         bra     LACB2  
 LAC86:
         ldaa    1,X     
@@ -5286,10 +5342,10 @@ LAC86:
         bcs     LACAB  
         ldx     #0x0500
 LACAB:
-        stx     (0x0044)
+        stx     LCDRPTR
         bra     LACB2  
 LACAF:
-        clr     (0x0043)
+        clr     LCDPEND
 
 ; divide by 4
 LACB2:
@@ -5869,13 +5925,13 @@ RESET:
         staa    TMSK2           ; disable irqs, set prescaler to 16
         ldaa    #0x80
         staa    TMSK1           ; enable OC1 irq
-        ldaa    #0x00
-        staa    BPROT           ; protect ????
-        ldaa    0x0007          ;
+        ldaa    #0x00           ; NEW value - 1.6 used 0xFE
+        staa    BPROT           ; protect nothing (EEPROM and NVRAM hook always open)
+        ldaa    UNLOCK          ;
         cmpa    #0xDB           ; special unprotect mode???
         bne     LF81C           ; if not, jump ahead
         clr     BPROT           ; else unprotect everything
-        clr     0x0007          ; reset special unprotect mode???
+        clr     UNLOCK          ; reset special unprotect mode???
 LF81C:
         lds     #0x01FF         ; init SP
         ldaa    #0xA5
@@ -5891,7 +5947,7 @@ LF81C:
         staa    CSGADR          ; CSGEN,  RAMSEL = $0000-$7FFF (except internal regs)
         ldaa    #0xF0
         staa    CSSTRH          ; 3 cycle clock stretching on BUSSEL and LCRS
-        clr     0x0000          ; ????? Done with basic init?
+        clr     RAMFAIL         ; ????? Done with basic init?
 
 ; Initialize Main PIA
         ldaa    #0x30           ;
@@ -5961,7 +6017,7 @@ LF88D:
         ldab    #0xF0
         stab    PIA0PRA         ; enable LCD backlight, disable RESET button light
         ldaa    #0x7E
-        staa    (0x0003)        ; Put a jump instruction here???
+        staa    MONJMP          ; Put a jump instruction here???
 
 ; Non-destructive ram test:
 ;
@@ -5994,7 +6050,7 @@ LF8BF:
 
 LF8C6:
         ldaa    #0x01           ; Mark Failed RAM test
-        staa    (0x0000)
+        staa    RAMFAIL
 ; 
 LF8CA:
         ldab    #0x01
@@ -6003,12 +6059,12 @@ LF8CA:
         bne     LF8E3           ; if something is protected, jump ahead
         ldaa    (0x3000)        ; NVRAM
         cmpa    #0x7E
-        bne     LF8E3           ; if RAM(0x3000) == 0x7E, jump ahead anyway (special unlock?)
+        bne     LF8E3           ; if no JMP opcode at 0x3000, skip the NVRAM hook
 
-; error?
+; NVRAM hook: EEPROM unprotected and a JMP at 0x3000
         ldab    #0x0E
         jsr     DIAGDGT         ; write digit E to diag display
-        jmp     (0x3000)        ; jump to routine in NVRAM?
+        jmp     (0x3000)        ; jump to routine in NVRAM
 
 ; checking for serial connection
 
@@ -6022,47 +6078,47 @@ LF8E6:
         jsr     SERIALR         ; else read serial data if available
         bcc     LF8E6           ; if no data available, loop
         cmpa    #0x1B           ; if serial data was read, is it an ESC?
-        beq     LF91D           ; if so, jump to echo hex char routine?
+        beq     LF91D           ; if so, warm-start MINI-MON
         bra     LF8E6           ; else loop
 LF8F6:
-        ldaa    0x4000          ; NEW
-        cmpa    #0x7E        
-        bne     LF908N
+        ldaa    0x4000          ; NEW - is there a JMP opcode at 0x4000?
+        cmpa    #0x7E
+        bne     LF908N          ; if not, check for the regular ROM
 
         ldab    #0x0A
-        jsr     DIAGDGT         ; else write digit A to diag display
+        jsr     DIAGDGT         ; write digit A to diag display
 
-        jsr     0x4000          ; NEW - jump to ????
-        sei                     ; if we ever come return, just loop and do it all again
-        bra     LF91D
+        jsr     0x4000          ; NEW - call external code at 0x4000
+        sei                     ; if it ever returns,
+        bra     LF91D           ;   warm-start MINI-MON
 LF908N:
-        ldaa    L8000           ; check if this is a regular rom?
+        ldaa    L8000           ; is there a JMP opcode at 0x8000 (regular ROM)?
         cmpa    #0x7E        
-        bne     MINIMON
+        bne     MINIMON         ; if not, jump ahead
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-        ldab    #0x0A           ; NEW - ??
-        jsr     DIAGDGT         ; NEW - A to display?
-        jsr     0x8000          ; NEW
-        sei                     ; NEW
-        bra     LF91D           ; NEW
+        ldab    #0x0A
+        jsr     DIAGDGT         ; write digit A to diag display
+        jsr     L8000           ; NEW - call the main program (1.6 jumped here)
+        sei                     ; NEW - if it ever returns,
+        bra     LF91D           ; NEW -   warm-start MINI-MON (1.6 restarted the boot checks)
 
 MINIMON:
         ldab    #0x10           ; not a regular rom
         jsr     DIAGDGT         ; blank the diag display
 
-        jsr     SERMSGW         ; enter the mini-monitor???
+        jsr     SERMSGW         ; cold start MINI-MON with banner
         .ascis  'MINI-MON'
 
         ldab    #0x10
         jsr     DIAGDGT         ; blank the diag display
 
 LF91D:
-        clr     (0x0005)
-        clr     (0x0004)
-        clr     (0x0002)
-        clr     (0x0006)
+        clr     MONADDR+1
+        clr     MONADDR
+        clr     MONMODE
+        clr     MONDATA
 
         jsr     SERMSGW
         .ascis  '\r\n>'
@@ -6072,7 +6128,7 @@ LF91D:
 ; NEW - All new code here
 LF941N:
         jsr     LF987               ; get a character from serial
-        staa    (0x0001)            ; save it
+        staa    MONCHR              ; save it
         cmpa    #0x30
         bcs     LF985N              ; lower than 0, jump
         cmpa    #0x39
@@ -6083,7 +6139,7 @@ LF94EN:
         asla
         asla
         ldab    #0x04               
-        tst     (0x0002)
+        tst     MONMODE
         bpl     LF967N
         bmi     LF973N
 LF95BN:
@@ -6095,20 +6151,20 @@ LF95BN:
         bra     LF94EN
 LF967N:
         rola
-        rol     (0x0005)
-        rol     (0x0004)
+        rol     MONADDR+1
+        rol     MONADDR
         decb
         bne     LF967N
         beq     LF97EN
 LF973N:
         rola
-        rol     0x0006
+        rol     MONDATA
         decb
         bne     LF973N
         ldaa    #0xC0
-        staa    0x0002
+        staa    MONMODE
 LF97EN:
-        ldaa    0x0001
+        ldaa    MONCHR
 LF980N:
         jsr     SERIALW
         bra     LF941N
@@ -6116,13 +6172,13 @@ LF985N:
         cmpa    #0x3A               ;':'
         bne     LF98FN
         ldab    #0x80
-        stab    0x0002
+        stab    MONMODE
         bra     LF980N
 LF98FN:
         cmpa    #0x47               ;'G'
         bne     LF99BN
         jsr     SERIALW
-        jsr     0x0003
+        jsr     MONJMP
         jmp     LF91D
 LF99BN:
         cmpa    #0x2F               ;'/'
@@ -6131,16 +6187,16 @@ LF99BN:
 LF9A1N:
         jsr     SERIALW
         jsr     LF9D9N
-        clr     0x0002
+        clr     MONMODE
         bra     LF941N
 LF9ACN:
         cmpa    #0x2E               ;'.'
         bne     LF9C4N
         ldaa    #0x5E               ;'^'
         jsr     SERIALW
-        inc     0x0005
+        inc     MONADDR+1
         bne     LF9BDN
-        inc     0x0004
+        inc     MONADDR
 LF9BDN:
         jsr     LFA6CN
         ldaa    #0x2F               ;'/'
@@ -6150,14 +6206,14 @@ LF9C4N:
         bne     LF9F5N
         ldaa    #0x21               ;'!'
         jsr     SERIALW
-        ldaa    0x0005
+        ldaa    MONADDR+1
         bne     LF9D4N
-        dec     0x0004
+        dec     MONADDR
 LF9D4N:
-        dec     0x0005
+        dec     MONADDR+1
         bra     LF9BDN
 LF9D9N:
-        ldy     0x0004
+        ldy     MONADDR
         ldaa    0,Y
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -6188,19 +6244,19 @@ LF9F5N:
         bne     LFA19N
         clra
 LF9FAN:
-        ldab    0x0002
+        ldab    MONMODE
         andb    #0x40
-        staa    0x0002
+        staa    MONMODE
         tstb
         beq     LFA13N
-        ldaa    0x0006
-        ldy     0x0004
+        ldaa    MONDATA
+        ldy     MONADDR
         staa    0,Y
-        inc     0x0005
+        inc     MONADDR+1
         bne     LFA13N
-        inc     0x0004
+        inc     MONADDR
 LFA13N:
-        clr     0x0006
+        clr     MONDATA
         jmp     LF97EN
 LFA19N:
         cmpa    #0x20               ;' '
@@ -6233,9 +6289,9 @@ LFA46N:
         bcs     LFA53N
         ldaa    #0x0D               ;CR
 LFA53N:
-        inc     0x0005
+        inc     MONADDR+1
         bne     LFA5BN
-        inc     0x0004
+        inc     MONADDR
 LFA5BN:
         jsr     SERIALW
         cmpa    #0x20               ;' '
@@ -6248,9 +6304,9 @@ LFA67N:
 LFA6CN:
         jsr     LF975
 LFA6FN:
-        ldaa    0x0004
+        ldaa    MONADDR
         jsr     SERHEXW
-        ldaa    0x0005
+        ldaa    MONADDR+1
         jmp     SERHEXW
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -6307,7 +6363,8 @@ SERRAWW:
         rts
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
+; Blocking serial read, converted to upper case
+; (unused in 1.6, now used by MINI-MON)
 LF987:
         jsr     SERBLKR         ; get a serial char
         cmpa    #0x7A           ;'z'
