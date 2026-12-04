@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cyberamic ROM Family Tree</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600&display=swap">
+<style>
+/* Layout: one wide lineage diagram (time left to right, two lanes), then the evidence behind each edge. */
+:root {
+  --bg: #f6f7f9; --fg: #1d2430; --muted: #5a6475; --line: #c3cad4;
+  --band: #eceff3; --irq: #dce6f4; --accent: #b0600c;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12161c; --fg: #e3e7ee; --muted: #9aa4b4; --line: #3a4352;
+  --band: #181d25; --irq: #1f2e45; --accent: #f0a24a; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12161c; --fg: #e3e7ee; --muted: #9aa4b4; --line: #3a4352;
+  --band: #181d25; --irq: #1f2e45; --accent: #f0a24a; color-scheme: dark }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 15px; line-height: 1.55; }
+main { max-width: 1120px; margin: 0 auto; padding-block: 32px 56px; padding-inline: 16px;
+  display: grid; gap: 28px; }
+h1 { font-size: 1.75rem; margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
+h2 { font-size: 1.1rem; margin: 0 0 8px; }
+p { margin: 0; max-width: 68ch; }
+.lede { color: var(--muted); }
+code, .mono { font-family: var(--mono); font-size: 0.9em; }
+figure { margin: 0; display: grid; gap: 10px; }
+.scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+svg.tree { display: block; width: 1820px; max-width: none; height: auto; color: var(--fg); font-family: var(--sans); }
+figcaption { color: var(--muted); font-size: 0.9rem; max-width: 80ch; }
+.band { fill: var(--band); }
+.lane { fill: var(--muted); font-size: 11px; letter-spacing: 0.08em; font-weight: 600; }
+.node rect { stroke: currentColor; stroke-width: 1.2; fill: var(--bg); }
+.node.irq rect { fill: var(--irq); }
+.n1 { font-size: 13px; font-weight: 600; fill: currentColor; }
+.n2 { font-family: var(--mono); font-size: 11px; fill: var(--muted); }
+.n3 { font-size: 11.5px; fill: currentColor; }
+.edge { fill: none; stroke: currentColor; stroke-width: 1.4; }
+.edge.guess { stroke-dasharray: 5 4; }
+.pair { fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-dasharray: 2 4; stroke-linecap: round; }
+.pairlbl { fill: var(--accent); font-size: 11px; font-weight: 600; }
+.elbl { fill: var(--muted); font-size: 11px; }
+.axis { stroke: var(--muted); stroke-width: 1; fill: none; }
+.axlbl { fill: var(--muted); font-size: 11.5px; }
+.axdate { fill: currentColor; font-size: 11.5px; font-weight: 600; }
+.arrowhead { fill: currentColor; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 0.85rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.sw { width: 22px; height: 14px; border: 1.2px solid var(--fg); border-radius: 3px; display: inline-block; }
+.sw.irq { background: var(--irq); }
+.ln { width: 28px; height: 0; border-top: 1.6px solid var(--fg); display: inline-block; }
+.ln.guess { border-top-style: dashed; }
+.ln.pair { border-top: 2px dotted var(--accent); }
+.evidence { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px 28px; }
+.evidence div { min-width: 0; }
+.evidence h3 { font-size: 0.95rem; margin: 0 0 4px; font-family: var(--mono); font-weight: 600; }
+.evidence p { font-size: 0.92rem; }
+.tag { font-family: var(--mono); font-size: 0.75rem; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }
+</style>
+</head>
+<body>
+<main>
+  <header style="display:grid; gap:10px">
+    <div class="tag">PTT 6502 firmware · 15 listings</div>
+    <h1>Cyberamic ROM Family Tree</h1>
+    <p class="lede">An estimated order for the 15 disassembled ROMs, from shared code, part numbers and the dates found in the images. Only <span class="mono">5-26-88</span> and <span class="mono">4-13-92</span> are real dates, plus a <span class="mono">(c) 1992</span> year in 0c06; every other position is inferred.</p>
+  </header>
+
+  <figure>
+    <div class="legend" aria-hidden="true">
+      <span><i class="sw"></i>polled timer</span>
+      <span><i class="sw irq"></i>IRQ 1 ms timer</span>
+      <span><i class="ln"></i>derived (shared code)</span>
+      <span><i class="ln guess"></i>derived (order inferred)</span>
+      <span><i class="ln pair"></i>main stage ↔ satellite pair</span>
+      <span>“+” = what that version adds</span>
+    </div>
+    <div class="scroll">
+      <svg class="tree" viewBox="0 0 1820 580" role="img" aria-label="Lineage of the 15 ROMs. Small-stage line: halfchuck, halfchuck_orange, dolli_c, 5efe, unknown1, tx_king, then the IRQ sync builds 7ed5, 7edc and 799d. Main-stage line: f101 (sharing 5efe's polled timer code), 336b, 03bb, afd8, 0572 and 0c06. 03bb pairs with 7ed5 and afd8 pairs with 799d over the UART.">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path class="arrowhead" d="M0 0 L10 5 L0 10 z"/>
+          </marker>
+        </defs>
+
+        <!-- lanes -->
+        <rect class="band" x="0" y="36" width="1820" height="256"/>
+        <text class="lane" x="20" y="56">SMALL STAGES · 1K AT 0x1C00, LATER 4K</text>
+        <rect class="band" x="0" y="336" width="1820" height="140"/>
+        <text class="lane" x="20" y="356">MAIN STAGE · 4K</text>
+
+        <!-- derivation edges -->
+        <path class="edge" d="M196 107 H218" marker-end="url(#ah)"/>
+        <path class="edge guess" d="M396 107 H418" marker-end="url(#ah)"/>
+        <path class="edge guess" d="M308 144 V227 H418" marker-end="url(#ah)"/>
+        <path class="edge" d="M596 227 H618" marker-end="url(#ah)"/>
+        <path class="edge" d="M796 227 H818" marker-end="url(#ah)"/>
+        <path class="edge" d="M996 227 H1018" marker-end="url(#ah)"/>
+        <path class="edge" d="M1108 190 V107 H1218" marker-end="url(#ah)"/>
+        <path class="edge" d="M1308 144 V188" marker-end="url(#ah)"/>
+        <path class="edge guess" d="M508 264 V417 H618" marker-end="url(#ah)"/>
+        <text class="elbl" x="516" y="312">shared</text>
+        <text class="elbl" x="516" y="326">TUPDATE/ADJTMR</text>
+        <path class="edge" d="M796 417 H818" marker-end="url(#ah)"/>
+        <path class="edge" d="M996 417 H1018" marker-end="url(#ah)"/>
+        <path class="edge" d="M1196 417 H1218" marker-end="url(#ah)"/>
+        <path class="edge" d="M1396 417 H1418" marker-end="url(#ah)"/>
+        <path class="edge" d="M1596 417 H1618" marker-end="url(#ah)"/>
+
+        <!-- satellite pairs -->
+        <path class="pair" d="M1108 380 V266"/>
+        <text class="pairlbl" x="1116" y="312">5-26-88 pair</text>
+        <text class="elbl" x="1116" y="326">no 6850 reset</text>
+        <path class="pair" d="M1308 380 V266"/>
+        <text class="pairlbl" x="1316" y="312">release pair</text>
+        <text class="elbl" x="1316" y="326">6850 reset</text>
+
+        <!-- small-stage nodes -->
+        <g class="node"><rect x="20" y="70" width="176" height="74" rx="5"/>
+          <text class="n1" x="32" y="92">halfchuck</text><text class="n2" x="32" y="109">1K · SJ</text>
+          <text class="n3" x="32" y="128">no AGC · split TAPECMD</text></g>
+        <g class="node"><rect x="220" y="70" width="176" height="74" rx="5"/>
+          <text class="n1" x="232" y="92">halfchuck_orange</text><text class="n2" x="232" y="109">1K · SJ</text>
+          <text class="n3" x="232" y="128">+AGC · 8 min auto-run</text></g>
+        <g class="node"><rect x="420" y="70" width="176" height="74" rx="5"/>
+          <text class="n1" x="432" y="92">dolli_c</text><text class="n2" x="432" y="109">1K · M</text>
+          <text class="n3" x="432" y="128">no drift fix · boards 2/3</text></g>
+        <g class="node"><rect x="420" y="190" width="176" height="74" rx="5"/>
+          <text class="n1" x="432" y="212">015-0020-10 REV L</text><text class="n2" x="432" y="229">5efe · 1K</text>
+          <text class="n3" x="432" y="248">+unified TAPECMD · 2x seek</text></g>
+        <g class="node"><rect x="620" y="190" width="176" height="74" rx="5"/>
+          <text class="n1" x="632" y="212">unknown1</text><text class="n2" x="632" y="229">1K</text>
+          <text class="n3" x="632" y="248">cmds to 0x4E · PROG fix</text></g>
+        <g class="node"><rect x="820" y="190" width="176" height="74" rx="5"/>
+          <text class="n1" x="832" y="212">tx_king</text><text class="n2" x="832" y="229">1K in 4K · 0x1A00</text>
+          <text class="n3" x="832" y="248">+King animation table</text></g>
+        <g class="node irq"><rect x="1020" y="190" width="176" height="74" rx="5"/>
+          <text class="n1" x="1032" y="212">king sync test</text><text class="n2" x="1032" y="229">7ed5 · 5-26-88</text>
+          <text class="n3" x="1032" y="248">+IRQ · UART slave M1/M2</text></g>
+        <g class="node irq"><rect x="1220" y="70" width="176" height="74" rx="5"/>
+          <text class="n1" x="1232" y="92">no start king sync</text><text class="n2" x="1232" y="109">7edc</text>
+          <text class="n3" x="1232" y="128">KTABLE1 opening edited</text></g>
+        <g class="node irq"><rect x="1220" y="190" width="176" height="74" rx="5"/>
+          <text class="n1" x="1232" y="212">017-0150-01</text><text class="n2" x="1232" y="229">799d · release</text>
+          <text class="n3" x="1232" y="248">+6850 master reset</text></g>
+
+        <!-- main-stage nodes -->
+        <g class="node"><rect x="620" y="380" width="176" height="74" rx="5"/>
+          <text class="n1" x="632" y="402">017-0001-10</text><text class="n2" x="632" y="419">f101 · "8 min"</text>
+          <text class="n3" x="632" y="438">tape directory · buttons</text></g>
+        <g class="node irq"><rect x="820" y="380" width="176" height="74" rx="5"/>
+          <text class="n1" x="832" y="402">017-0028-01</text><text class="n2" x="832" y="419">336b · 6 min</text>
+          <text class="n3" x="832" y="438">+IRQ · idle animations</text></g>
+        <g class="node irq"><rect x="1020" y="380" width="176" height="74" rx="5"/>
+          <text class="n1" x="1032" y="402">flex sync test</text><text class="n2" x="1032" y="419">03bb · 4 min · 5-26-88</text>
+          <text class="n3" x="1032" y="438">+satellite S1/S2/S3</text></g>
+        <g class="node irq"><rect x="1220" y="380" width="176" height="74" rx="5"/>
+          <text class="n1" x="1232" y="402">017-0120-01</text><text class="n2" x="1232" y="419">afd8 · 3 min</text>
+          <text class="n3" x="1232" y="438">+settings · 6850 reset</text></g>
+        <g class="node irq"><rect x="1420" y="380" width="176" height="74" rx="5"/>
+          <text class="n1" x="1432" y="402">017-0160-01</text><text class="n2" x="1432" y="419">0572 · 4-13-92</text>
+          <text class="n3" x="1432" y="438">new flow · one tape · no AGC</text></g>
+        <g class="node irq"><rect x="1620" y="380" width="176" height="74" rx="5"/>
+          <text class="n1" x="1632" y="402">017-0160-04</text><text class="n2" x="1632" y="419">0c06 · rev 2 rnd · 1992</text>
+          <text class="n3" x="1632" y="438">+V/I letters · 7/8 lights</text></g>
+
+        <!-- estimated time axis -->
+        <path class="axis" d="M20 510 H1796" marker-end="url(#ah)"/>
+        <path class="axis" d="M20 504 V516 M608 504 V516 M1008 504 V516 M1208 504 V516 M1408 504 V516 M1608 504 V516"/>
+        <text class="axlbl" x="314" y="534" text-anchor="middle">1K polled · order inferred</text>
+        <text class="axlbl" x="808" y="534" text-anchor="middle">4K · polled, then IRQ</text>
+        <text class="axdate" x="1108" y="534" text-anchor="middle">5-26-88</text>
+        <text class="axlbl" x="1108" y="550" text-anchor="middle">sync test builds</text>
+        <text class="axlbl" x="1308" y="534" text-anchor="middle">sync release</text>
+        <text class="axdate" x="1508" y="534" text-anchor="middle">4-13-92</text>
+        <text class="axdate" x="1708" y="534" text-anchor="middle">(c) 1992</text>
+        <text class="axlbl" x="1708" y="550" text-anchor="middle">later revision</text>
+        <text class="axlbl" x="20" y="566">estimated order →  (part numbers 015-0020 → 017-0001 → 017-0028 → 017-0120 → 017-0150 → 017-0160-01 → 017-0160-04)</text>
+      </svg>
+    </div>
+    <figcaption>Two lines grow side by side. The polled timer code moves from the small-stage 5efe build into the first main-stage build (f101). From the 5-26-88 test builds on, the main stage and the King/Beagles satellite are developed as pairs that talk over the 6850 UART. Scroll sideways on narrow screens.</figcaption>
+  </figure>
+
+  <section>
+    <h2>Why each edge is drawn</h2>
+    <div class="evidence">
+      <div><h3>halfchuck → halfchuck_orange</h3><p>Same split TAPECMD/TAPESET and single-tone seek. Orange adds the AGC mic logic and an 8 minute auto-run.</p></div>
+      <div><h3>halfchuck_orange → dolli_c</h3><p>Dolli's WAITTONE is orange's routine, down to the copied comment. It drops the timer drift correction and routes commands to boards 2/3 only. Placement inferred.</p></div>
+      <div><h3>→ 5efe → unknown1 → tx_king</h3><p>5efe unifies TAPECMD and adds the double seek. unknown1 cuts commands to 0x41-0x4E, debounces PROG and adds the INITBRDS fix. tx_king keeps that and adds the King animation table at 0x1A00. Which halfchuck build 5efe came from is inferred.</p></div>
+      <div><h3>tx_king → 7ed5 → 7edc → 799d</h3><p>The sync builds keep tx_king's King table, switch to the IRQ 1 ms timer and answer the main stage on the UART. 7edc edits the first two KTABLE1 entries; 799d keeps 7edc's table and adds the 6850 master reset.</p></div>
+      <div><h3>5efe ⇢ f101</h3><p>f101's TUPDATE is 5efe's TUPDATE/ADJTMR without the PROG check, and 017-0001-10 is the lowest main-stage part number. The main program itself is new.</p></div>
+      <div><h3>f101 → 336b → 03bb → afd8</h3><p>91-99% the same instructions. 336b adds the IRQ timer (the same handler as the sync satellites) and the idle animations; 03bb adds the satellite logic; afd8 adds the settings block, the 6850 reset and CHNL_3E. One caveat: 336b still contains 03bb's satellite routines, unreachable, so it may have been cut down from 03bb rather than built before it.</p></div>
+      <div><h3>afd8 → 0572</h3><p>0572 keeps afd8's settings layout, CHNL_3E, command decoder and the extra board-4 animation step, but rewrites the main flow for one continuous tape. It is the only image with a full date after 1988.</p></div>
+      <div><h3>0572 → 0c06</h3><p>017-0160-04, labelled "CEC rev 2 rnd", keeps 0572's IRQ, command tables, channel handlers, animation tables and main flow, and is copyrighted "CyberStar program by Dave Philipsen (c) 1992". It adds afd8-style board 7/8 idle lights from the settings, a 'V' preset (0x1007-0x100D), channel 0x24 letters V/I/R/C, a one-time power-on init, and an unused second set of animation tables. The higher dash number (-04 vs -01) puts it after 0572.</p></div>
+      <div><h3>Pairs</h3><p>03bb and 7ed5 share the date 5-26-88 and the S1/S2/S3 ↔ M1/M2 protocol, and neither resets the 6850. afd8 and 799d both reset it and carry neighbouring release part numbers, 017-0120 and 017-0150.</p></div>
+    </div>
+  </section>
+</main>
+</body>
+</html>
