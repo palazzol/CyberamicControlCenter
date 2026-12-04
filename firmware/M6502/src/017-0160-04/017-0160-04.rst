@@ -1,0 +1,2528 @@
+                              1         .area   region1 (ABS)
+                              2 
+                              3 ;
+                              4 ;       Pizza Time Theatre
+                              5 ;       Main Stage Program - CEC "CyberStar" (0c06)
+                              6 ;       Version 017-0160-04
+                              7 ;       Contains the string "CyberStar program by Dave Philipsen (c) 1992"
+                              8 ;
+                              9 ;       A later revision of 017-0160-01 (0572): same continuous-tape program,
+                             10 ;         IRQ handler, command decoding, channel handlers and idle animations
+                             11 ;       Differences from 0572:
+                             12 ;         Hardware init (incl. 6850 reset, CLI, timer start) is done once at power-on
+                             13 ;           (POWERON); RESTART no longer redoes it, and the DIAG check is only at power-on
+                             14 ;         INITBRDS clears boards 1-6, then loads boards 7/8 from CFG_LIGHT7A-8B
+                             15 ;           (and, in 'V' mode, boards 1-5A/8 from CFG_V*); AUTOINIT also reloads
+                             16 ;           boards 7/8 from CFG_LIGHT7A-8B
+                             17 ;         Channel 0x24 new control letters (each acts on its 3rd occurrence):
+                             18 ;           'V' 'V' mode: load the CFG_V* preset into boards 1-5A, CPU LED bit 0
+                             19 ;           'I' skip mode (like a skipped B'DAY segment), 'L' markers ignored, CPU LED bit 1
+                             20 ;           'C' leave 'I' mode, 'R' (while skipping) clear boards 7/8 and 'V' mode
+                             21 ;           'E' also clears 'V'/'I' modes and the CPU LEDs
+                             22 ;         Show data keeps the idle animations off for 4s (was 2s)
+                             23 ;         UARTSEND no longer runs the animations while it waits
+                             24 ;         Lamp test also sends "S",0x02 to the satellite; test mode no longer echoes
+                             25 ;           the buttons on the CPU LEDs
+                             26 ;         A second set of animation tables (ATABLE2_*) and its loader (ALTINIT)
+                             27 ;           are present but never used
+                             28 ;         Unused space is filled with 0x00, NMI vector is 0x0000
+                             29 ;
+                             30 ; Animation table pointers (2 bytes each)
+                     0040    31 APTR_B2         = 0x0040    ; board 2 animation table pointer
+                     0042    32 APTR_B5         = 0x0042    ; board 5 animation table pointer
+                     0044    33 APTR_B1         = 0x0044    ; board 1 animation table pointer
+                     0046    34 APTR_B4         = 0x0046    ; board 4 animation table pointer
+                     0048    35 APTR_B3         = 0x0048    ; board 3 animation table pointer
+                             36 ; Animation timers (0.1s, decremented by IRQ)
+                     004A    37 ATIMER_B1       = 0x004A    ; board 1 animation timer
+                     004B    38 ATIMER_B2       = 0x004B    ; board 2 animation timer
+                     004C    39 ATIMER_B5       = 0x004C    ; board 5 animation timer
+                     004D    40 ATIMER_B4       = 0x004D    ; board 4 animation timer
+                     004E    41 ATIMER_B3       = 0x004E    ; board 3 animation timer
+                     004F    42 AUTO_ON         = 0x004F    ; animations restarted since the tape data stopped
+                     0050    43 BDAY_MODE       = 0x0050    ; 0x00 normal, 0x42 'B' B'DAY segment playing, 0xFF skipping it
+                     0051    44 BTN_NEW         = 0x0051    ; buttons pushed (active high)
+                     0052    45 TEMP_6A         = 0x0052    ; board 6A value (temporary)
+                     0054    46 BLINK_5B        = 0x0054    ; board 5B shadow, bits 1-5 flash
+                     0059    47 SOL_MASK        = 0x0059    ; bitmask for solenoids
+                             48 ; IRQ timers
+                     005A    49 TIMER_1MS_A     = 0x005A    ; 1ms timer
+                     005B    50 TIMER_1MS_B     = 0x005B    ; 1ms timer
+                     005C    51 TIMER_1MS_C     = 0x005C    ; 1ms timer
+                     005D    52 TIMER_1MS_R     = 0x005D    ; 1ms timer, autoload to 100
+                     005E    53 TIMER_100MS_A   = 0x005E    ; 0.1s timer
+                     005F    54 TIMER_100MS_B   = 0x005F    ; 0.1s timer
+                     0060    55 TIMER_100MS_C   = 0x0060    ; 0.1s timer
+                     0061    56 TIMER_100MS_R   = 0x0061    ; 0.1s timer, autoload to 100
+                     0062    57 TIMER_10S       = 0x0062    ; 10s timer
+                     0063    58 BTN_STATE       = 0x0063    ; button debounce state (0x80/0x40/0x20/0)
+                     0064    59 BTN_PUSHED      = 0x0064    ; buttons pushed, kept until the caller clears it
+                     0067    60 UART_CNT        = 0x0067    ; UARTSEND repeat counter
+                     0068    61 CURR_CHANNEL    = 0x0068    ; current channel byte (0x22-0x3F)
+                     0069    62 TAPE_BYTE       = 0x0069    ; storage for incoming serial byte (& 0x7F)
+                     006A    63 CURR_PORT       = 0x006A    ; current channel port address (2 bytes)
+                     006C    64 CHNL_VEC        = 0x006C    ; channel handler address (2 bytes)
+                     006E    65 SAVE_6A         = 0x006E    ; saved board 6A value
+                     006F    66 SAVE_6B         = 0x006F    ; saved board 6B value
+                     0070    67 LOOP_CTR        = 0x0070    ; count of 'L' markers (channel 0x24)
+                     0071    68 TEST_MODE       = 0x0071    ; 1 = DIAG/SKIP tape test mode
+                     0072    69 CNT_V           = 0x0072    ; count of 'V' letters (channel 0x24), 3 = 'V' mode on
+                     0073    70 CNT_I           = 0x0073    ; count of 'I' letters (channel 0x24), 3 = 'I' mode on
+                             71 
+                             72         .include "../../include/ptt6502.def"
+                              1 
+                              2 ;
+                              3 ; Peripheral Addresses for PTT 6502 system
+                              4 ;
+                              5 
+                     0000     6 RAM_start                       = 0x0000
+                              7 
+                              8 ; Board Select 1
+                     0080     9 board_1_periph$ddr_reg_a        = 0x0080
+                     0081    10 board_1_control_reg_a           = 0x0081
+                     0082    11 board_1_periph$ddr_reg_b        = 0x0082
+                     0083    12 board_1_control_reg_b           = 0x0083
+                             13 
+                             14 ; Board Select 2
+                     0084    15 board_2_periph$ddr_reg_a        = 0x0084
+                     0086    16 board_2_periph$ddr_reg_b        = 0x0086
+                             17 
+                             18 ; Board Select 3
+                     0088    19 board_3_periph$ddr_reg_a        = 0x0088
+                     008A    20 board_3_periph$ddr_reg_b        = 0x008A
+                             21 
+                             22 ; Board Select 4
+                     008C    23 board_4_periph$ddr_reg_a        = 0x008C
+                     008E    24 board_4_periph$ddr_reg_b        = 0x008E
+                             25 
+                             26 ; Board Select 5
+                     0090    27 board_5_periph$ddr_reg_a        = 0x0090
+                     0092    28 board_5_periph$ddr_reg_b        = 0x0092
+                             29 
+                             30 ; Board Select 6
+                     0094    31 board_6_periph$ddr_reg_a        = 0x0094
+                     0096    32 board_6_periph$ddr_reg_b        = 0x0096
+                             33 
+                             34 ; Board Select 7
+                     0098    35 board_7_periph$ddr_reg_a        = 0x0098
+                     0099    36 board_7_control_reg_a           = 0x0099
+                     009A    37 board_7_periph$ddr_reg_b        = 0x009A
+                     009B    38 board_7_control_reg_b           = 0x009B
+                             39 
+                             40 ; Board Select 8
+                     009C    41 board_8_periph$ddr_reg_a        = 0x009C
+                     009D    42 board_8_control_reg_a           = 0x009D
+                     009E    43 board_8_periph$ddr_reg_b        = 0x009E
+                     009F    44 board_8_control_reg_b           = 0x009F
+                             45 
+                             46 ; UART / Board Select 11 - 6850?
+                     0101    47 UART_01                         = 0x0101    ; 6850 Data Register (read RX / write TX)
+                     0102    48 UART_02                         = 0x0102    ; 6850 Control (write) / Status (read) Register
+                             49 
+                             50 ; 1st 6532 on CPU board
+                     0200    51 U18_PORTA                       = 0x0200
+                     0201    52 U18_DDRA                        = 0x0201
+                     0202    53 U18_PORTB                       = 0x0202
+                     0203    54 U18_DDRB                        = 0x0203
+                     0204    55 U18_timer                       = 0x0204
+                     0205    56 U18_edge_detect_control_DI_pos  = 0x0205
+                     0206    57 U18_06                          = 0x0206    
+                     0215    58 U18_timer_8T_DI                 = 0x0215
+                     0217    59 U18_17                          = 0x0217    ; timer div by 1024, disable interrupt
+                     021C    60 U18_1C                          = 0x021C    ; timer div by 1, enable interrupt
+                     021D    61 U18_1D                          = 0x021D    ; timer div by 8, enable interrupt
+                             62 
+                             63 ; 2nd 6532 on CPU board
+                     0280    64 U19_PORTA                       = 0x0280
+                     0281    65 U19_DDRA                        = 0x0281
+                     0282    66 U19_PORTB                       = 0x0282
+                     0283    67 U19_DDRB                        = 0x0283
+                     0285    68 U19_edge_detect_control_DI_pos  = 0x0285
+                     0286    69 U19_06                          = 0x0286
+                             70 
+                             71 ; XPRT / Board Select 12
+                     0300    72 transport_periph$ddr_reg_a      = 0x0300
+                     0301    73 transport_control_reg_a         = 0x0301
+                     0302    74 transport_periph$ddr_reg_b      = 0x0302
+                     0303    75 transport_control_reg_b         = 0x0303
+                             76 
+                             77 ; AUDIO / Board Select 13
+                     0380    78 audio_periph$ddr_reg_a          = 0x0380
+                     0381    79 audio_control_reg_a             = 0x0381
+                     0382    80 audio_periph$ddr_reg_b          = 0x0382
+                     0383    81 audio_control_reg_b             = 0x0383
+                             82 
+                             83 ; Tape Commands
+                     0010    84 TAPEMODE_STOP                   = 0x10
+                     0020    85 TAPEMODE_FFWD                   = 0x20
+                     0040    86 TAPEMODE_REWIND                 = 0x40
+                     0080    87 TAPEMODE_PLAY                   = 0x80
+                             88 
+                             89 
+                             90 
+                             91 
+                             92 
+                             93 
+                             73 
+   1000                      74         .org    0x1000
+                             75 
+                             76 ;
+                             77 ;       Settings
+                             78 ;
+   1000                      79 CFG_LIGHT7A:
+   1000 00                   80         .db     0x00                                    ; board 7A idle lights
+   1001                      81 CFG_LIGHT7B:
+   1001 00                   82         .db     0x00                                    ; board 7B idle lights
+   1002                      83 CFG_LIGHT8A:
+   1002 1F                   84         .db     0x1F                                    ; board 8A idle lights
+   1003                      85 CFG_LIGHT8B:
+   1003 00                   86         .db     0x00                                    ; board 8B idle lights
+   1004                      87 CFG_SATLIGHT:
+   1004 01                   88         .db     0x01                                    ; not used in this version
+   1005                      89 CFG_AUTORUN:
+   1005 18                   90         .db     0x18                                    ; not used in this version
+   1006                      91 CFG_ANIM:
+   1006 1F                   92         .db     0x1F                                    ; animation enable bits: 1=B1 2=B2 4=B5 8=B4 0x10=B3
+   1007                      93 CFG_V1A:
+   1007 A0                   94         .db     0xA0                                    ; 'V' mode board 1A
+   1008                      95 CFG_V2A:
+   1008 30                   96         .db     0x30                                    ; 'V' mode board 2A
+   1009                      97 CFG_V5A:
+   1009 34                   98         .db     0x34                                    ; 'V' mode board 5A
+   100A                      99 CFG_V4A:
+   100A 14                  100         .db     0x14                                    ; 'V' mode board 4A
+   100B                     101 CFG_V3A:
+   100B 14                  102         .db     0x14                                    ; 'V' mode board 3A
+   100C                     103 CFG_V8A:
+   100C 00                  104         .db     0x00                                    ; 'V' mode board 8A (INITBRDS only; also ALTINIT)
+   100D                     105 CFG_V8B:
+   100D 10                  106         .db     0x10                                    ; 'V' mode board 8B (INITBRDS only; also ALTINIT)
+   100E                     107 CFG_UNUSED:
+   100E 00 00               108         .db     0x00, 0x00                              ; not used
+                            109 ;
+                            110 ;       IRQ handler
+                            111 ;
+   1010                     112 IRQ:
+   1010 48            [ 3]  113         pha
+   1011 AD 05 02      [ 4]  114         lda     U18_edge_detect_control_DI_pos          ; clear PA7 flag
+   1014 AD 85 02      [ 4]  115         lda     U19_edge_detect_control_DI_pos          ; clear PA7 flag
+   1017 A9 7D         [ 2]  116         lda     #0x7D                                   ; expire every 125*8=1000us=1ms
+   1019 8D 1D 02      [ 4]  117         sta     U18_1D                                  ; div by 8, enable interrupt
+   101C A5 5A         [ 3]  118         lda     TIMER_1MS_A                             ; decrement the 1ms timers (stop at 0)
+   101E F0 02         [ 4]  119         beq     L1022
+   1020 C6 5A         [ 5]  120         dec     TIMER_1MS_A
+   1022                     121 L1022:
+   1022 A5 5B         [ 3]  122         lda     TIMER_1MS_B
+   1024 F0 02         [ 4]  123         beq     L1028
+   1026 C6 5B         [ 5]  124         dec     TIMER_1MS_B
+   1028                     125 L1028:
+   1028 A5 5C         [ 3]  126         lda     TIMER_1MS_C
+   102A F0 02         [ 4]  127         beq     L102E
+   102C C6 5C         [ 5]  128         dec     TIMER_1MS_C
+   102E                     129 L102E:
+   102E C6 5D         [ 5]  130         dec     TIMER_1MS_R                             ; 100 msec yet?
+   1030 D0 42         [ 4]  131         bne     L1074
+   1032 A9 64         [ 2]  132         lda     #0x64
+   1034 85 5D         [ 3]  133         sta     TIMER_1MS_R
+   1036 A5 5E         [ 3]  134         lda     TIMER_100MS_A                           ; decrement the 0.1s timers (stop at 0)
+   1038 F0 02         [ 4]  135         beq     L103C
+   103A C6 5E         [ 5]  136         dec     TIMER_100MS_A
+   103C                     137 L103C:
+   103C A5 5F         [ 3]  138         lda     TIMER_100MS_B
+   103E F0 02         [ 4]  139         beq     L1042
+   1040 C6 5F         [ 5]  140         dec     TIMER_100MS_B
+   1042                     141 L1042:
+   1042 A5 60         [ 3]  142         lda     TIMER_100MS_C
+   1044 F0 02         [ 4]  143         beq     L1048
+   1046 C6 60         [ 5]  144         dec     TIMER_100MS_C
+   1048                     145 L1048:
+   1048 A5 4A         [ 3]  146         lda     ATIMER_B1                               ; decrement the animation timers (0.1s)
+   104A F0 02         [ 4]  147         beq     L104E
+   104C C6 4A         [ 5]  148         dec     ATIMER_B1
+   104E                     149 L104E:
+   104E A5 4B         [ 3]  150         lda     ATIMER_B2
+   1050 F0 02         [ 4]  151         beq     L1054
+   1052 C6 4B         [ 5]  152         dec     ATIMER_B2
+   1054                     153 L1054:
+   1054 A5 4C         [ 3]  154         lda     ATIMER_B5
+   1056 F0 02         [ 4]  155         beq     L105A
+   1058 C6 4C         [ 5]  156         dec     ATIMER_B5
+   105A                     157 L105A:
+   105A A5 4D         [ 3]  158         lda     ATIMER_B4
+   105C F0 02         [ 4]  159         beq     L1060
+   105E C6 4D         [ 5]  160         dec     ATIMER_B4
+   1060                     161 L1060:
+   1060 A5 4E         [ 3]  162         lda     ATIMER_B3
+   1062 F0 02         [ 4]  163         beq     L1066
+   1064 C6 4E         [ 5]  164         dec     ATIMER_B3
+   1066                     165 L1066:
+   1066 C6 61         [ 5]  166         dec     TIMER_100MS_R                           ; 10 secs yet?
+   1068 D0 0A         [ 4]  167         bne     L1074
+   106A A9 64         [ 2]  168         lda     #0x64
+   106C 85 61         [ 3]  169         sta     TIMER_100MS_R
+   106E A5 62         [ 3]  170         lda     TIMER_10S                               ; decrement the 10s timer (stop at 0)
+   1070 F0 02         [ 4]  171         beq     L1074
+   1072 C6 62         [ 5]  172         dec     TIMER_10S
+   1074                     173 L1074:
+   1074 68            [ 4]  174         pla
+   1075 40            [ 6]  175         rti
+                            176 ;
+                            177 ;       Main Program Start
+                            178 ;
+   1076                     179 RESET:
+   1076 A2 F0         [ 2]  180         ldx     #0xF0                                   ; Stack is at 0x01F0
+   1078 9A            [ 2]  181         txs
+   1079 20 4D 1E      [ 6]  182         jsr     POWERON                                 ; init the hardware, start the UART and 1ms timer
+   107C A9 14         [ 2]  183         lda     #0x14                                   ; 2 seconds
+   107E 85 5E         [ 3]  184         sta     TIMER_100MS_A
+   1080                     185 DIAGCHK:
+   1080 A5 5E         [ 3]  186         lda     TIMER_100MS_A                           ; for 2 seconds
+   1082 F0 0C         [ 4]  187         beq     RESTART
+   1084 20 8A 11      [ 6]  188         jsr     BTNSCAN                                 ; read and debounce buttons
+   1087 A5 64         [ 3]  189         lda     BTN_PUSHED
+   1089 29 10         [ 2]  190         and     #0x10                                   ; DIAG pushed?
+   108B F0 F3         [ 4]  191         beq     DIAGCHK
+   108D 4C 5E 1D      [ 3]  192         jmp     TESTMODE                                ; yes, test mode
+                            193 ;
+                            194 ;       Restart
+                            195 ;
+   1090                     196 RESTART:
+   1090 A9 00         [ 2]  197         lda     #0x00                                   ; Restart point (PROG during a wait, 'Z' on channel 0x38)
+   1092 85 71         [ 3]  198         sta     TEST_MODE                               ; leave test mode
+   1094 A9 02         [ 2]  199         lda     #0x02
+   1096 8D 80 02      [ 4]  200         sta     U19_PORTA                               ; turn on RESET light
+   1099 20 B9 1E      [ 6]  201         jsr     INITBRDS                                ; init boards
+                            202 ;
+                            203 ;       Tape start: wait for PROG, REWIND, wait for PROG, PLAY
+                            204 ;
+   109C                     205 TAPESTART:
+   109C A9 00         [ 2]  206         lda     #0x00
+   109E 85 64         [ 3]  207         sta     BTN_PUSHED
+   10A0 85 73         [ 3]  208         sta     CNT_I                                   ; leave 'I' mode
+   10A2 85 72         [ 3]  209         sta     CNT_V                                   ; leave 'V' mode
+   10A4 20 D0 14      [ 6]  210         jsr     AUTOINIT                                ; init animation tables and timers
+   10A7 20 57 15      [ 6]  211         jsr     AUPDATE                                 ; run animations
+   10AA A9 10         [ 2]  212         lda     #TAPEMODE_STOP
+   10AC 20 76 11      [ 6]  213         jsr     TAPECMD                                 ; STOP tape
+   10AF                     214 WAITPROG1:
+   10AF 20 57 15      [ 6]  215         jsr     AUPDATE                                 ; run animations
+   10B2 AD 00 02      [ 4]  216         lda     U18_PORTA
+   10B5 29 80         [ 2]  217         and     #0x80                                   ; PROG pushed?
+   10B7 D0 F6         [ 4]  218         bne     WAITPROG1                               ; no, keep waiting
+   10B9 A9 40         [ 2]  219         lda     #TAPEMODE_REWIND
+   10BB 20 76 11      [ 6]  220         jsr     TAPECMD                                 ; REWIND tape
+   10BE                     221 WAITPROG2:
+   10BE 20 57 15      [ 6]  222         jsr     AUPDATE                                 ; run animations
+   10C1 AD 00 02      [ 4]  223         lda     U18_PORTA
+   10C4 29 80         [ 2]  224         and     #0x80                                   ; PROG pushed?
+   10C6 D0 F6         [ 4]  225         bne     WAITPROG2                               ; no, keep waiting
+   10C8 A9 00         [ 2]  226         lda     #0x00
+   10CA 8D 80 02      [ 4]  227         sta     U19_PORTA                               ; turn off RESET light
+   10CD 85 64         [ 3]  228         sta     BTN_PUSHED
+   10CF A9 10         [ 2]  229         lda     #TAPEMODE_STOP
+   10D1 20 76 11      [ 6]  230         jsr     TAPECMD                                 ; STOP tape
+   10D4 A5 70         [ 3]  231         lda     LOOP_CTR                                ; stopped by the 3rd 'L' marker?
+   10D6 C9 03         [ 2]  232         cmp     #0x03
+   10D8 90 26         [ 4]  233         bcc     STARTTAPE
+   10DA A9 20         [ 2]  234         lda     #TAPEMODE_FFWD
+   10DC 20 76 11      [ 6]  235         jsr     TAPECMD                                 ; yes, FFWD tape
+   10DF A9 00         [ 2]  236         lda     #0x00
+   10E1 85 70         [ 3]  237         sta     LOOP_CTR                                ; clear the count
+   10E3                     238 PROGBLINK:
+   10E3 A9 04         [ 2]  239         lda     #0x04                                   ; 0.4 secs
+   10E5 85 5E         [ 3]  240         sta     TIMER_100MS_A
+   10E7                     241 L10E7:
+   10E7 AD 00 02      [ 4]  242         lda     U18_PORTA
+   10EA 29 80         [ 2]  243         and     #0x80                                   ; PROG pushed?
+   10EC F0 AE         [ 4]  244         beq     TAPESTART                               ; yes, start over
+   10EE 20 57 15      [ 6]  245         jsr     AUPDATE
+   10F1 A5 5E         [ 3]  246         lda     TIMER_100MS_A
+   10F3 D0 F2         [ 4]  247         bne     L10E7
+   10F5 AD 02 02      [ 4]  248         lda     U18_PORTB
+   10F8 49 80         [ 2]  249         eor     #0x80
+   10FA 8D 02 02      [ 4]  250         sta     U18_PORTB                               ; blink the PROG light
+   10FD 4C E3 10      [ 3]  251         jmp     PROGBLINK
+                            252 ;
+   1100                     253 STARTTAPE:
+   1100 A9 00         [ 2]  254         lda     #0x00
+   1102 85 50         [ 3]  255         sta     BDAY_MODE                               ; not in a B'DAY segment
+   1104 8D 82 02      [ 4]  256         sta     U19_PORTB                               ; CPU LEDs off
+   1107 AD 02 02      [ 4]  257         lda     U18_PORTB                               ; keep the B'DAY light
+   110A 29 02         [ 2]  258         and     #0x02
+   110C 09 80         [ 2]  259         ora     #0x80                                   ; and turn on PROG
+   110E 8D 02 02      [ 4]  260         sta     U18_PORTB
+   1111 A9 80         [ 2]  261         lda     #TAPEMODE_PLAY
+   1113 20 76 11      [ 6]  262         jsr     TAPECMD                                 ; PLAY tape
+   1116 A5 94         [ 3]  263         lda     board_6_periph$ddr_reg_a
+   1118 09 03         [ 2]  264         ora     #0x03                                   ; board 6A bits 0-1 on
+   111A 85 94         [ 3]  265         sta     board_6_periph$ddr_reg_a
+   111C A9 46         [ 2]  266         lda     #0x46                                   ; 7 seconds
+   111E 85 5E         [ 3]  267         sta     TIMER_100MS_A
+   1120                     268 L1120:
+   1120 20 57 15      [ 6]  269         jsr     AUPDATE                                 ; run animations
+   1123 A5 5E         [ 3]  270         lda     TIMER_100MS_A
+   1125 D0 F9         [ 4]  271         bne     L1120                                   ; for 7 seconds
+                            272 ;
+                            273 ;       Wait for show data (100 msec of carrier)
+                            274 ;       CHEER / B'DAY buttons toggle their lights, PROG restarts
+                            275 ;
+   1127                     276 WAITDATA:
+   1127 A5 94         [ 3]  277         lda     board_6_periph$ddr_reg_a                ; Wait for show data: board 6A bits 0-1 off
+   1129 29 FC         [ 2]  278         and     #0xFC
+   112B 85 94         [ 3]  279         sta     board_6_periph$ddr_reg_a
+   112D 20 D0 14      [ 6]  280         jsr     AUTOINIT                                ; restart animations
+   1130 A9 00         [ 2]  281         lda     #0x00
+   1132 85 63         [ 3]  282         sta     BTN_STATE
+   1134 85 64         [ 3]  283         sta     BTN_PUSHED                              ; forget button pushes
+   1136 A9 64         [ 2]  284         lda     #0x64                                   ; 100 msec
+   1138 85 5A         [ 3]  285         sta     TIMER_1MS_A
+   113A                     286 L113A:
+   113A AD 02 03      [ 4]  287         lda     transport_periph$ddr_reg_b
+   113D 4A            [ 2]  288         lsr     a
+   113E B0 07         [ 4]  289         bcs     L1147                                   ; carrier (PB0)?
+   1140 A9 64         [ 2]  290         lda     #0x64                                   ; no carrier: restart 100 msec
+   1142 85 5A         [ 3]  291         sta     TIMER_1MS_A
+   1144 20 57 15      [ 6]  292         jsr     AUPDATE                                 ; run animations
+   1147                     293 L1147:
+   1147 A5 5A         [ 3]  294         lda     TIMER_1MS_A
+   1149 F0 1E         [ 4]  295         beq     DATAFOUND                               ; 100 msec of carrier: data found
+   114B 20 8A 11      [ 6]  296         jsr     BTNSCAN                                 ; read and debounce buttons
+   114E A5 64         [ 3]  297         lda     BTN_PUSHED
+   1150 A2 00         [ 2]  298         ldx     #0x00
+   1152 86 64         [ 3]  299         stx     BTN_PUSHED                              ; clear the button pushes
+   1154 C9 01         [ 2]  300         cmp     #0x01                                   ; CHEER?
+   1156 F0 04         [ 4]  301         beq     L115C
+   1158 C9 02         [ 2]  302         cmp     #0x02                                   ; B'DAY?
+   115A D0 06         [ 4]  303         bne     L1162
+   115C                     304 L115C:
+   115C 4D 02 02      [ 4]  305         eor     U18_PORTB                               ; toggle its light
+   115F 8D 02 02      [ 4]  306         sta     U18_PORTB
+   1162                     307 L1162:
+   1162 C9 80         [ 2]  308         cmp     #0x80                                   ; PROG?
+   1164 D0 D4         [ 4]  309         bne     L113A
+   1166 4C 90 10      [ 3]  310         jmp     RESTART                                 ; yes, restart
+                            311 ;
+   1169                     312 DATAFOUND:
+   1169 AD 02 02      [ 4]  313         lda     U18_PORTB                               ; keep the CHEER and B'DAY lights
+   116C 29 03         [ 2]  314         and     #0x03
+   116E 09 A0         [ 2]  315         ora     #0xA0                                   ; and turn on PROG and NEXT
+   1170 8D 02 02      [ 4]  316         sta     U18_PORTB
+   1173 4C EA 11      [ 3]  317         jmp     PLAYSHOW                                ; play the show data
+                            318 ;
+                            319 ;       Send Transport command for 1 sec (all commands are released afterwards)
+                            320 ;
+   1176                     321 TAPECMD:
+   1176 8D 02 03      [ 4]  322         sta     transport_periph$ddr_reg_b              ; enable output line
+   1179 A9 0A         [ 2]  323         lda     #0x0A                                   ; 1 second
+   117B 85 5E         [ 3]  324         sta     TIMER_100MS_A
+   117D                     325 L117D:
+   117D 20 57 15      [ 6]  326         jsr     AUPDATE                                 ; run animations
+   1180 A5 5E         [ 3]  327         lda     TIMER_100MS_A
+   1182 D0 F9         [ 4]  328         bne     L117D
+   1184 A9 00         [ 2]  329         lda     #0x00                                   ; unassert the command (all modes)
+   1186 8D 02 03      [ 4]  330         sta     transport_periph$ddr_reg_b
+   1189 60            [ 6]  331         rts
+                            332 ;
+                            333 ;       Read and debounce the buttons
+                            334 ;
+   118A                     335 BTNSCAN:
+   118A A5 63         [ 3]  336         lda     BTN_STATE
+   118C D0 14         [ 4]  337         bne     L11A2                                   ; debounce in progress
+   118E AD 00 02      [ 4]  338         lda     U18_PORTA                               ; read buttons, active low
+   1191 49 FF         [ 2]  339         eor     #0xFF                                   ; now active high
+   1193 F0 0C         [ 4]  340         beq     L11A1                                   ; nothing pushed, jump to exit
+   1195 85 64         [ 3]  341         sta     BTN_PUSHED                              ; buttons pushed, for the caller
+   1197 85 51         [ 3]  342         sta     BTN_NEW                                 ; buttons pushed, for the DIAG check
+   1199 A9 80         [ 2]  343         lda     #0x80
+   119B 85 63         [ 3]  344         sta     BTN_STATE
+   119D A9 14         [ 2]  345         lda     #0x14
+   119F 85 5C         [ 3]  346         sta     TIMER_1MS_C                             ; 20 msec
+   11A1                     347 L11A1:
+   11A1 60            [ 6]  348         rts
+                            349 ;
+   11A2                     350 L11A2:
+   11A2 A5 63         [ 3]  351         lda     BTN_STATE
+   11A4 2A            [ 2]  352         rol     a
+   11A5 90 09         [ 4]  353         bcc     L11B0
+   11A7 A5 5C         [ 3]  354         lda     TIMER_1MS_C                             ; 20 msec yet?
+   11A9 D0 29         [ 4]  355         bne     L11D4
+   11AB A9 40         [ 2]  356         lda     #0x40                                   ; state 0x40: wait for release
+   11AD 85 63         [ 3]  357         sta     BTN_STATE
+   11AF 60            [ 6]  358         rts
+                            359 ;
+   11B0                     360 L11B0:
+   11B0 2A            [ 2]  361         rol     a
+   11B1 90 10         [ 4]  362         bcc     L11C3                                   ; state 0x40?
+   11B3 AD 00 02      [ 4]  363         lda     U18_PORTA                               ; read buttons, active low
+   11B6 49 FF         [ 2]  364         eor     #0xFF                                   ; now active high
+   11B8 D0 1A         [ 4]  365         bne     L11D4                                   ; something pushed, exit
+   11BA A9 20         [ 2]  366         lda     #0x20
+   11BC 85 63         [ 3]  367         sta     BTN_STATE                               ; state 0x20: released
+   11BE A9 14         [ 2]  368         lda     #0x14
+   11C0 85 5C         [ 3]  369         sta     TIMER_1MS_C                             ; 20 msec
+   11C2 60            [ 6]  370         rts
+                            371 ;
+   11C3                     372 L11C3:
+   11C3 A5 5C         [ 3]  373         lda     TIMER_1MS_C                             ; state 0x20: 20 msec yet?
+   11C5 D0 0D         [ 4]  374         bne     L11D4
+   11C7 A9 00         [ 2]  375         lda     #0x00
+   11C9 85 63         [ 3]  376         sta     BTN_STATE
+   11CB A5 51         [ 3]  377         lda     BTN_NEW                                 ; was it DIAG?
+   11CD 29 10         [ 2]  378         and     #0x10
+   11CF F0 03         [ 4]  379         beq     L11D4
+   11D1 4C D5 11      [ 3]  380         jmp     DIAGSTOP                                ; yes, stop the show
+                            381 ;
+   11D4                     382 L11D4:
+   11D4 60            [ 6]  383         rts
+                            384 ;
+                            385 ;       DIAG pushed: stop the show, FFWD, wait for PROG
+                            386 ;
+   11D5                     387 DIAGSTOP:
+   11D5 A9 10         [ 2]  388         lda     #TAPEMODE_STOP                          ; DIAG: STOP tape
+   11D7 20 76 11      [ 6]  389         jsr     TAPECMD
+   11DA A9 10         [ 2]  390         lda     #0x10                                   ; DIAG light on, others off
+   11DC 8D 02 02      [ 4]  391         sta     U18_PORTB
+   11DF 20 B9 1E      [ 6]  392         jsr     INITBRDS                                ; init boards
+   11E2 A9 20         [ 2]  393         lda     #TAPEMODE_FFWD
+   11E4 20 76 11      [ 6]  394         jsr     TAPECMD                                 ; FFWD tape
+   11E7 4C AF 10      [ 3]  395         jmp     WAITPROG1                               ; and wait for PROG
+                            396 ;
+                            397 ;       Play the show data
+                            398 ;
+   11EA                     399 PLAYSHOW:
+   11EA 20 B9 1E      [ 6]  400         jsr     INITBRDS                                ; init boards
+   11ED A5 94         [ 3]  401         lda     board_6_periph$ddr_reg_a                ; board 6A bits 0-1 off
+   11EF 29 FC         [ 2]  402         and     #0xFC
+   11F1 85 94         [ 3]  403         sta     board_6_periph$ddr_reg_a
+   11F3                     404 PLAYLOOP:
+   11F3 AD 01 03      [ 4]  405         lda     transport_control_reg_a                 ; Wait for Transport Byte
+   11F6 0A            [ 2]  406         asl     a
+   11F7 90 14         [ 4]  407         bcc     PLAYIDLE
+   11F9 AD 00 03      [ 4]  408         lda     transport_periph$ddr_reg_a              ; Read Transport Byte
+   11FC                     409 PLAYBYTE:
+   11FC 29 7F         [ 2]  410         and     #0x7F                                   ; insure data is ASCII
+   11FE 20 99 1F      [ 6]  411         jsr     HOOK_BYTE                               ; expansion hook (just rts)
+   1201 85 69         [ 3]  412         sta     TAPE_BYTE                               ; store byte in TAPE_BYTE
+   1203 C9 22         [ 2]  413         cmp     #0x22
+   1205 90 EC         [ 4]  414         bcc     PLAYLOOP                                ; ignore if < 0x22
+   1207 C9 40         [ 2]  415         cmp     #0x40
+   1209 B0 1D         [ 4]  416         bcs     CMDDISP                                 ; jump if >= 0x40
+   120B 85 68         [ 3]  417         sta     CURR_CHANNEL                            ; it is a new channel (0x22-0x3F)
+   120D                     418 PLAYIDLE:
+   120D 20 97 1F      [ 6]  419         jsr     HOOK_IDLE                               ; expansion hook: carry set = byte in A (just rts)
+   1210 B0 EA         [ 4]  420         bcs     PLAYBYTE
+   1212 A5 5E         [ 3]  421         lda     TIMER_100MS_A                           ; 4s since the last show data?
+   1214 F0 03         [ 4]  422         beq     L1219
+   1216 4C 3D 1B      [ 3]  423         jmp     PLAYCHK                                 ; no
+                            424 ;
+   1219                     425 L1219:
+   1219 A5 4F         [ 3]  426         lda     AUTO_ON                                 ; yes: idle, restart the animations once
+   121B D0 05         [ 4]  427         bne     L1222
+   121D 20 D0 14      [ 6]  428         jsr     AUTOINIT
+   1220 E6 4F         [ 5]  429         inc     AUTO_ON
+   1222                     430 L1222:
+   1222 20 57 15      [ 6]  431         jsr     AUPDATE                                 ; run animations
+   1225 4C 3D 1B      [ 3]  432         jmp     PLAYCHK
+                            433 ;
+                            434 ;       Command letter received - call the handler for the current channel
+                            435 ;
+   1228                     436 CMDDISP:
+   1228 A5 50         [ 3]  437         lda     BDAY_MODE                               ; skipping a B'DAY segment?
+   122A C9 FF         [ 2]  438         cmp     #0xFF
+   122C D0 06         [ 4]  439         bne     L1234
+   122E A5 68         [ 3]  440         lda     CURR_CHANNEL                            ; then only channel 0x24 counts
+   1230 C9 24         [ 2]  441         cmp     #0x24
+   1232 D0 BF         [ 4]  442         bne     PLAYLOOP
+   1234                     443 L1234:
+   1234 A5 68         [ 3]  444         lda     CURR_CHANNEL                            ; command letter (0x40-0x7F): use the current channel
+   1236 29 7E         [ 2]  445         and     #0x7E
+   1238 38            [ 2]  446         sec
+   1239 E9 22         [ 2]  447         sbc     #0x22                                   ; x = (CURR_CHANNEL & 0x7E) - 0x22
+   123B C9 02         [ 2]  448         cmp     #0x02                                   ; channel 0x24?
+   123D F0 0E         [ 4]  449         beq     L124D
+   123F C9 16         [ 2]  450         cmp     #0x16                                   ; channel 0x38?
+   1241 F0 0A         [ 4]  451         beq     L124D
+   1243 48            [ 3]  452         pha
+   1244 A9 28         [ 2]  453         lda     #0x28                                   ; other channels are show data: 4 secs
+   1246 85 5E         [ 3]  454         sta     TIMER_100MS_A
+   1248 A9 00         [ 2]  455         lda     #0x00                                   ; animations stop
+   124A 85 4F         [ 3]  456         sta     AUTO_ON
+   124C 68            [ 4]  457         pla
+   124D                     458 L124D:
+   124D AA            [ 2]  459         tax
+   124E BD 51 1C      [ 5]  460         lda     CHNLTBL,x                               ; look up its handler
+   1251 85 6C         [ 3]  461         sta     CHNL_VEC
+   1253 BD 52 1C      [ 5]  462         lda     CHNLTBL+1,x
+   1256 85 6D         [ 3]  463         sta     CHNL_VEC+1
+   1258 20 5E 12      [ 6]  464         jsr     CHNLJMP                                 ; call the channel handler
+   125B 4C F3 11      [ 3]  465         jmp     PLAYLOOP
+                            466 ;
+   125E                     467 CHNLJMP:
+   125E 6C 6C 00      [ 5]  468         jmp     [CHNL_VEC]                              ; INFO: indirect jump
+                            469 ;
+                            470 ;       Send "S" + A to the satellite, 4 times
+                            471 ;
+   1261                     472 UARTSEND:
+   1261 48            [ 3]  473         pha
+   1262 A9 02         [ 2]  474         lda     #0x02
+   1264 85 5E         [ 3]  475         sta     TIMER_100MS_A                           ; 0.2s timeout
+   1266 A9 04         [ 2]  476         lda     #0x04
+   1268 85 67         [ 3]  477         sta     UART_CNT                                ; send 4 times
+   126A 68            [ 4]  478         pla
+   126B                     479 L126B:
+   126B 48            [ 3]  480         pha
+   126C A9 53         [ 2]  481         lda     #'S                                     ; 'S'
+   126E 20 7A 12      [ 6]  482         jsr     UARTPUTC
+   1271 68            [ 4]  483         pla
+   1272 20 7A 12      [ 6]  484         jsr     UARTPUTC                                ; then the parameter
+   1275 C6 67         [ 5]  485         dec     UART_CNT
+   1277 D0 F2         [ 4]  486         bne     L126B
+   1279 60            [ 6]  487         rts
+                            488 ;
+   127A                     489 UARTPUTC:
+   127A 48            [ 3]  490         pha
+   127B                     491 L127B:
+   127B EA            [ 2]  492         nop                                             ; (0572 ran the animations here)
+   127C A5 5E         [ 3]  493         lda     TIMER_100MS_A
+   127E F0 07         [ 4]  494         beq     L1287                                   ; timed out, send anyway
+   1280 AD 02 01      [ 4]  495         lda     UART_02                                 ; read 6850 status
+   1283 29 02         [ 2]  496         and     #0x02                                   ; status bit 1 = TDRE (transmit data register empty)
+   1285 F0 F4         [ 4]  497         beq     L127B
+   1287                     498 L1287:
+   1287 68            [ 4]  499         pla
+   1288 8D 01 01      [ 4]  500         sta     UART_01                                 ; send it
+   128B 60            [ 6]  501         rts
+                            502 ;
+                            503 ;       Process the command letter in TAPE_BYTE for the channel in CURR_CHANNEL
+                            504 ;       (or, at PROCCMDA, for the channel row in A)
+                            505 ;       Looks the letter up in the channel's 8 CMDTBL entries to get a bit,
+                            506 ;       then sets/clears that bit at [CURR_PORT] per CURR_CHANNEL bit 0
+                            507 ;       Returns carry set if found, carry clear if not
+                            508 ;       Handles 0x26/0x27, 0x32/0x33, 0x3E/0x3F
+                            509 ;
+   128C                     510 PROCCMD:
+   128C A5 68         [ 3]  511         lda     CURR_CHANNEL                            ; read the current channel byte
+   128E                     512 PROCCMDA:
+   128E 38            [ 2]  513         sec
+   128F E9 26         [ 2]  514         sbc     #0x26                                   ; row = (channel - 0x26) / 2
+   1291 4A            [ 2]  515         lsr     a
+   1292 A8            [ 2]  516         tay                                             ; y = row
+   1293 B9 70 1C      [ 5]  517         lda     PORTTBL,y
+   1296 85 6A         [ 3]  518         sta     CURR_PORT                               ; port address for this row, from PORTTBL
+   1298 98            [ 2]  519         tya
+   1299 0A            [ 2]  520         asl     a
+   129A 0A            [ 2]  521         asl     a
+   129B 0A            [ 2]  522         asl     a
+   129C A8            [ 2]  523         tay                                             ; y = row * 8 (offset into CMDTBL)
+   129D A9 01         [ 2]  524         lda     #0x01
+   129F 85 59         [ 3]  525         sta     SOL_MASK                                ; start with bit 0 in SOL_MASK
+   12A1 A5 69         [ 3]  526         lda     TAPE_BYTE                               ; get the command letter
+   12A3                     527 L12A3:
+   12A3 D9 C2 1C      [ 5]  528         cmp     CMDTBL,y                                ; find it in this channel's 8 letters
+   12A6 F0 07         [ 4]  529         beq     SETSOL
+   12A8 C8            [ 2]  530         iny
+   12A9 06 59         [ 5]  531         asl     SOL_MASK                                ; now SOL_MASK has the right bit
+   12AB 90 F6         [ 4]  532         bcc     L12A3
+   12AD 18            [ 2]  533         clc                                             ; code not found, return
+   12AE 60            [ 6]  534         rts
+                            535 ;
+   12AF                     536 SETSOL:
+   12AF A0 00         [ 2]  537         ldy     #0x00                                   ; code found
+   12B1 A5 68         [ 3]  538         lda     CURR_CHANNEL                            ; channel byte
+   12B3 4A            [ 2]  539         lsr     a                                       ; get bottom bit on/off into carry
+   12B4 A5 59         [ 3]  540         lda     SOL_MASK                                ; get bitmask
+   12B6 B0 08         [ 4]  541         bcs     L12C0                                   ; if on, jump ahead
+   12B8 49 FF         [ 2]  542         eor     #0xFF
+   12BA 31 6A         [ 6]  543         and     [CURR_PORT],y                           ; off: clear the bit
+   12BC                     544 L12BC:
+   12BC 91 6A         [ 6]  545         sta     [CURR_PORT],y                           ; set bit in [CURR_PORT]
+   12BE 38            [ 2]  546         sec                                             ; code found
+   12BF 60            [ 6]  547         rts
+                            548 ;
+   12C0                     549 L12C0:
+   12C0 11 6A         [ 6]  550         ora     [CURR_PORT],y                           ; on: set the bit
+   12C2 4C BC 12      [ 3]  551         jmp     L12BC
+                            552 ;
+                            553 ;       Like PROCCMD, but if the letter is not found, try the row for channel 0x28 (board 6B)
+                            554 ;
+   12C5                     555 CHNL_3A:
+   12C5 20 8C 12      [ 6]  556         jsr     PROCCMD
+   12C8 90 01         [ 4]  557         bcc     L12CB
+   12CA 60            [ 6]  558         rts
+                            559 ;
+   12CB                     560 L12CB:
+   12CB A9 28         [ 2]  561         lda     #0x28
+   12CD 4C 8E 12      [ 3]  562         jmp     PROCCMDA
+                            563 ;
+                            564 ;       Channel 0x22/0x23 - extended codes, one bit each
+                            565 ;
+   12D0                     566 CHNL_22:
+   12D0 A5 69         [ 3]  567         lda     TAPE_BYTE
+   12D2 C9 40         [ 2]  568         cmp     #0x40
+   12D4 90 16         [ 4]  569         bcc     L12EC                                   ; < 0x40, ignore
+   12D6 C9 60         [ 2]  570         cmp     #0x60
+   12D8 B0 12         [ 4]  571         bcs     L12EC                                   ; >= 0x60, ignore
+   12DA 38            [ 2]  572         sec
+   12DB E9 40         [ 2]  573         sbc     #0x40                                   ; range is 0x00 to 0x1f now
+   12DD 0A            [ 2]  574         asl     a
+   12DE A8            [ 2]  575         tay
+   12DF B9 80 1C      [ 5]  576         lda     EXTTBL,y                                ; port address from EXTTBL
+   12E2 85 6A         [ 3]  577         sta     CURR_PORT
+   12E4 B9 81 1C      [ 5]  578         lda     EXTTBL+1,y                              ; bit mask from EXTTBL
+   12E7 85 59         [ 3]  579         sta     SOL_MASK
+   12E9 4C AF 12      [ 3]  580         jmp     SETSOL                                  ; set or clear it
+                            581 ;
+   12EC                     582 L12EC:
+   12EC 60            [ 6]  583         rts
+                            584 ;
+                            585 ;       Like PROCCMD, but if the letter is not found, try the row for channel 0x30 (board 5B flash)
+                            586 ;
+   12ED                     587 CHNL_2A:
+   12ED 20 8C 12      [ 6]  588         jsr     PROCCMD
+   12F0 B0 05         [ 4]  589         bcs     L12F7
+   12F2 A9 30         [ 2]  590         lda     #0x30
+   12F4 20 8E 12      [ 6]  591         jsr     PROCCMDA
+   12F7                     592 L12F7:
+   12F7 60            [ 6]  593         rts
+                            594 ;
+                            595 ;       Channel 0x24/0x25 - control letters 'L', 'V', 'I', 'R', 'C', 'B', 'E', 'W'
+                            596 ;
+   12F8                     597 CHNL_24:
+   12F8 A5 69         [ 3]  598         lda     TAPE_BYTE                               ; Channel 0x24/0x25 - control letters
+   12FA C9 4C         [ 2]  599         cmp     #'L                                     ; 'L' - loop marker?
+   12FC D0 54         [ 4]  600         bne     NOTLOOP
+   12FE A5 73         [ 3]  601         lda     CNT_I                                   ; in 'I' mode?
+   1300 C9 03         [ 2]  602         cmp     #0x03
+   1302 90 03         [ 4]  603         bcc     L1307
+   1304 4C B6 13      [ 3]  604         jmp     CHK_C                                   ; yes, ignore it
+                            605 ;
+   1307                     606 L1307:
+   1307 E6 70         [ 5]  607         inc     LOOP_CTR                                ; count it
+   1309 A5 70         [ 3]  608         lda     LOOP_CTR
+   130B C9 03         [ 2]  609         cmp     #0x03                                   ; 3rd one?
+   130D B0 03         [ 4]  610         bcs     L1312
+   130F 4C A2 13      [ 3]  611         jmp     CHNL24_RET
+                            612 ;
+   1312                     613 L1312:
+   1312 A9 10         [ 2]  614         lda     #TAPEMODE_STOP
+   1314 20 76 11      [ 6]  615         jsr     TAPECMD                                 ; yes, STOP tape
+   1317 20 D0 14      [ 6]  616         jsr     AUTOINIT                                ; restart animations
+   131A                     617 LOOPWAIT:
+   131A A9 06         [ 2]  618         lda     #0x06                                   ; 0.6 secs
+   131C 85 5E         [ 3]  619         sta     TIMER_100MS_A
+   131E                     620 L131E:
+   131E 20 57 15      [ 6]  621         jsr     AUPDATE                                 ; run animations
+   1321 AD 00 02      [ 4]  622         lda     U18_PORTA
+   1324 29 04         [ 2]  623         and     #0x04                                   ; INTRO pushed?
+   1326 F0 0F         [ 4]  624         beq     L1337                                   ; yes, go on
+   1328 A5 5E         [ 3]  625         lda     TIMER_100MS_A
+   132A D0 F2         [ 4]  626         bne     L131E
+   132C AD 02 02      [ 4]  627         lda     U18_PORTB
+   132F 49 04         [ 2]  628         eor     #0x04
+   1331 8D 02 02      [ 4]  629         sta     U18_PORTB                               ; blink the INTRO light
+   1334 4C 1A 13      [ 3]  630         jmp     LOOPWAIT
+                            631 ;
+   1337                     632 L1337:
+   1337 AD 02 02      [ 4]  633         lda     U18_PORTB
+   133A 29 FB         [ 2]  634         and     #0xFB                                   ; INTRO light off
+   133C 8D 02 02      [ 4]  635         sta     U18_PORTB
+   133F A9 80         [ 2]  636         lda     #TAPEMODE_PLAY
+   1341 20 76 11      [ 6]  637         jsr     TAPECMD                                 ; PLAY tape
+   1344 A9 32         [ 2]  638         lda     #0x32                                   ; 5 seconds
+   1346 85 5E         [ 3]  639         sta     TIMER_100MS_A
+   1348                     640 L1348:
+   1348 20 57 15      [ 6]  641         jsr     AUPDATE                                 ; run animations
+   134B A5 5E         [ 3]  642         lda     TIMER_100MS_A
+   134D D0 F9         [ 4]  643         bne     L1348
+   134F 4C A2 13      [ 3]  644         jmp     CHNL24_RET
+                            645 ;
+   1352                     646 NOTLOOP:
+   1352 C9 56         [ 2]  647         cmp     #'V                                     ; 'V'?
+   1354 D0 1D         [ 4]  648         bne     NOTV
+   1356 E6 72         [ 5]  649         inc     CNT_V                                   ; count it
+   1358 A5 72         [ 3]  650         lda     CNT_V
+   135A C9 03         [ 2]  651         cmp     #0x03                                   ; 3rd one?
+   135C 90 12         [ 4]  652         bcc     L1370
+   135E A9 03         [ 2]  653         lda     #0x03                                   ; yes, 'V' mode on
+   1360 85 72         [ 3]  654         sta     CNT_V
+   1362 AD 82 02      [ 4]  655         lda     U19_PORTB
+   1365 09 01         [ 2]  656         ora     #0x01                                   ; CPU LED bit 0 on
+   1367 8D 82 02      [ 4]  657         sta     U19_PORTB
+   136A 20 44 1F      [ 6]  658         jsr     INITBRD15                               ; init boards 1-5 (loads the CFG_V* preset)
+   136D 20 D0 14      [ 6]  659         jsr     AUTOINIT                                ; restart animations
+   1370                     660 L1370:
+   1370 4C A2 13      [ 3]  661         jmp     CHNL24_RET
+                            662 ;
+   1373                     663 NOTV:
+   1373 C9 49         [ 2]  664         cmp     #'I                                     ; 'I'?
+   1375 D0 1C         [ 4]  665         bne     L1393
+   1377 E6 73         [ 5]  666         inc     CNT_I                                   ; count it
+   1379 A5 73         [ 3]  667         lda     CNT_I
+   137B C9 03         [ 2]  668         cmp     #0x03                                   ; 3rd one?
+   137D 90 14         [ 4]  669         bcc     L1393
+   137F A9 03         [ 2]  670         lda     #0x03                                   ; yes, 'I' mode on
+   1381 85 73         [ 3]  671         sta     CNT_I
+   1383 A9 FF         [ 2]  672         lda     #0xFF                                   ; skip show data, like a skipped B'DAY segment
+   1385 85 50         [ 3]  673         sta     BDAY_MODE
+   1387 A9 00         [ 2]  674         lda     #0x00
+   1389 85 70         [ 3]  675         sta     LOOP_CTR                                ; forget the 'L' markers
+   138B AD 82 02      [ 4]  676         lda     U19_PORTB
+   138E 09 02         [ 2]  677         ora     #0x02                                   ; CPU LED bit 1 on
+   1390 8D 82 02      [ 4]  678         sta     U19_PORTB
+   1393                     679 L1393:
+   1393 A5 50         [ 3]  680         lda     BDAY_MODE                               ; skipping?
+   1395 C9 FF         [ 2]  681         cmp     #0xFF
+   1397 D0 32         [ 4]  682         bne     L13CB
+   1399 A5 69         [ 3]  683         lda     TAPE_BYTE
+   139B C9 45         [ 2]  684         cmp     #'E                                     ; 'E' - end of it?
+   139D D0 04         [ 4]  685         bne     L13A3
+   139F 4C 68 14      [ 3]  686         jmp     CMD_E
+                            687 ;
+   13A2                     688 CHNL24_RET:
+   13A2 60            [ 6]  689         rts
+                            690 ;
+   13A3                     691 L13A3:
+   13A3 C9 52         [ 2]  692         cmp     #'R                                     ; 'R'?
+   13A5 D0 0F         [ 4]  693         bne     CHK_C
+   13A7 A9 00         [ 2]  694         lda     #0x00                                   ; boards 7/8 off
+   13A9 85 98         [ 3]  695         sta     board_7_periph$ddr_reg_a
+   13AB 85 9A         [ 3]  696         sta     board_7_periph$ddr_reg_b
+   13AD 85 9C         [ 3]  697         sta     board_8_periph$ddr_reg_a
+   13AF 85 9E         [ 3]  698         sta     board_8_periph$ddr_reg_b
+   13B1 85 72         [ 3]  699         sta     CNT_V                                   ; leave 'V' mode
+   13B3 20 D0 14      [ 6]  700         jsr     AUTOINIT                                ; restart animations (reloads boards 7/8 from CFG_LIGHT*)
+   13B6                     701 CHK_C:
+   13B6 C9 43         [ 2]  702         cmp     #'C                                     ; 'C'?
+   13B8 D0 E8         [ 4]  703         bne     CHNL24_RET
+   13BA A9 00         [ 2]  704         lda     #0x00                                   ; yes, leave 'I' mode
+   13BC 85 73         [ 3]  705         sta     CNT_I
+   13BE 85 50         [ 3]  706         sta     BDAY_MODE                               ; stop skipping
+   13C0 AD 82 02      [ 4]  707         lda     U19_PORTB
+   13C3 29 FD         [ 2]  708         and     #0xFD                                   ; CPU LED bit 1 off
+   13C5 8D 82 02      [ 4]  709         sta     U19_PORTB
+   13C8 4C A2 13      [ 3]  710         jmp     CHNL24_RET
+                            711 ;
+   13CB                     712 L13CB:
+   13CB A5 69         [ 3]  713         lda     TAPE_BYTE
+   13CD C9 42         [ 2]  714         cmp     #'B                                     ; 'B' - start of a B'DAY segment?
+   13CF F0 03         [ 4]  715         beq     BDAYSEG
+   13D1 4C 68 14      [ 3]  716         jmp     CMD_E
+                            717 ;
+   13D4                     718 BDAYSEG:
+   13D4 AD 02 02      [ 4]  719         lda     U18_PORTB
+   13D7 29 02         [ 2]  720         and     #0x02                                   ; B'DAY light on?
+   13D9 F0 67         [ 4]  721         beq     BDAYSKIP                                ; no, skip the segment
+   13DB A9 42         [ 2]  722         lda     #'B                                     ; 'B'
+   13DD 85 50         [ 3]  723         sta     BDAY_MODE                               ; playing a B'DAY segment
+   13DF A5 94         [ 3]  724         lda     board_6_periph$ddr_reg_a
+   13E1 09 02         [ 2]  725         ora     #0x02                                   ; board 6A bit 1 on, bit 0 off
+   13E3 29 FE         [ 2]  726         and     #0xFE
+   13E5 85 94         [ 3]  727         sta     board_6_periph$ddr_reg_a
+   13E7 AD 02 02      [ 4]  728         lda     U18_PORTB
+   13EA 29 01         [ 2]  729         and     #0x01                                   ; CHEER light on?
+   13EC D0 03         [ 4]  730         bne     CHEERWAIT
+   13EE 4C 25 14      [ 3]  731         jmp     BDAYPLAY
+                            732 ;
+   13F1                     733 CHEERWAIT:
+   13F1 A9 10         [ 2]  734         lda     #TAPEMODE_STOP                          ; STOP tape
+   13F3 20 76 11      [ 6]  735         jsr     TAPECMD
+   13F6 A9 18         [ 2]  736         lda     #0x18                                   ; 24 x 10s = 4 minutes
+   13F8 85 62         [ 3]  737         sta     TIMER_10S                               ; timeout
+   13FA                     738 L13FA:
+   13FA A9 0A         [ 2]  739         lda     #0x0A                                   ; 1 second
+   13FC 85 5E         [ 3]  740         sta     TIMER_100MS_A
+   13FE                     741 L13FE:
+   13FE 20 57 15      [ 6]  742         jsr     AUPDATE                                 ; run animations
+   1401 A5 5E         [ 3]  743         lda     TIMER_100MS_A
+   1403 F0 10         [ 4]  744         beq     L1415
+   1405 AD 00 02      [ 4]  745         lda     U18_PORTA
+   1408 49 FF         [ 2]  746         eor     #0xFF
+   140A 29 01         [ 2]  747         and     #0x01
+   140C D0 12         [ 4]  748         bne     L1420                                   ; CHEER pushed?
+   140E A5 62         [ 3]  749         lda     TIMER_10S
+   1410 F0 0E         [ 4]  750         beq     L1420                                   ; timed out?
+   1412 4C FE 13      [ 3]  751         jmp     L13FE
+                            752 ;
+   1415                     753 L1415:
+   1415 AD 02 02      [ 4]  754         lda     U18_PORTB
+   1418 49 01         [ 2]  755         eor     #0x01                                   ; blink the CHEER light
+   141A 8D 02 02      [ 4]  756         sta     U18_PORTB
+   141D 4C FA 13      [ 3]  757         jmp     L13FA
+                            758 ;
+   1420                     759 L1420:
+   1420 A9 80         [ 2]  760         lda     #TAPEMODE_PLAY
+   1422 20 76 11      [ 6]  761         jsr     TAPECMD                                 ; PLAY tape
+   1425                     762 BDAYPLAY:
+   1425 A9 AA         [ 2]  763         lda     #0xAA                                   ; PROG, NEXT, SPEC and B'DAY lights
+   1427 8D 02 02      [ 4]  764         sta     U18_PORTB
+   142A                     765 L142A:
+   142A 20 57 15      [ 6]  766         jsr     AUPDATE                                 ; run animations
+   142D AD 02 03      [ 4]  767         lda     transport_periph$ddr_reg_b
+   1430 4A            [ 2]  768         lsr     a                                       ; carrier (PB0)?
+   1431 90 F7         [ 4]  769         bcc     L142A
+   1433 A9 05         [ 2]  770         lda     #0x05                                   ; 0.5 secs
+   1435 85 5E         [ 3]  771         sta     TIMER_100MS_A
+   1437                     772 L1437:
+   1437 AD 02 03      [ 4]  773         lda     transport_periph$ddr_reg_b
+   143A 4A            [ 2]  774         lsr     a
+   143B 90 ED         [ 4]  775         bcc     L142A                                   ; carrier lost, start over
+   143D A5 5E         [ 3]  776         lda     TIMER_100MS_A
+   143F D0 F6         [ 4]  777         bne     L1437                                   ; until 0.5 secs of carrier
+   1441 60            [ 6]  778         rts
+                            779 ;
+   1442                     780 BDAYSKIP:
+   1442 A9 FF         [ 2]  781         lda     #0xFF                                   ; B'DAY light off: skip the segment
+   1444 85 50         [ 3]  782         sta     BDAY_MODE
+   1446 A5 94         [ 3]  783         lda     board_6_periph$ddr_reg_a
+   1448 09 01         [ 2]  784         ora     #0x01
+   144A 29 FD         [ 2]  785         and     #0xFD                                   ; board 6A bit 0 on, bit 1 off
+   144C 85 52         [ 3]  786         sta     TEMP_6A
+   144E A5 96         [ 3]  787         lda     board_6_periph$ddr_reg_b
+   1450 85 6F         [ 3]  788         sta     SAVE_6B                                 ; save board 6B
+   1452 20 B9 1E      [ 6]  789         jsr     INITBRDS                                ; init boards
+   1455 A5 6F         [ 3]  790         lda     SAVE_6B
+   1457 85 96         [ 3]  791         sta     board_6_periph$ddr_reg_b                ; restore board 6B
+   1459 A5 52         [ 3]  792         lda     TEMP_6A
+   145B 85 94         [ 3]  793         sta     board_6_periph$ddr_reg_a                ; board 6A bits
+   145D A9 C0         [ 2]  794         lda     #0xC0                                   ; PROG and SKIP lights
+   145F 8D 02 02      [ 4]  795         sta     U18_PORTB
+   1462 A9 31         [ 2]  796         lda     #'1                                     ; '1'
+   1464 20 61 12      [ 6]  797         jsr     UARTSEND                                ; send "S1" - start the satellite show
+   1467 60            [ 6]  798         rts
+                            799 ;
+   1468                     800 CMD_E:
+   1468 C9 45         [ 2]  801         cmp     #'E                                     ; 'E' - end of the B'DAY segment?
+   146A D0 1D         [ 4]  802         bne     CMD_W
+   146C A9 00         [ 2]  803         lda     #0x00
+   146E 85 50         [ 3]  804         sta     BDAY_MODE                               ; back to normal
+   1470 85 72         [ 3]  805         sta     CNT_V                                   ; leave 'V' mode
+   1472 85 73         [ 3]  806         sta     CNT_I                                   ; leave 'I' mode
+   1474 8D 82 02      [ 4]  807         sta     U19_PORTB                               ; CPU LEDs off
+   1477 A9 80         [ 2]  808         lda     #0x80                                   ; PROG light only
+   1479 8D 02 02      [ 4]  809         sta     U18_PORTB
+   147C A5 94         [ 3]  810         lda     board_6_periph$ddr_reg_a
+   147E 29 FC         [ 2]  811         and     #0xFC                                   ; board 6A bits 0-1 off
+   1480 85 94         [ 3]  812         sta     board_6_periph$ddr_reg_a
+   1482 20 44 1F      [ 6]  813         jsr     INITBRD15                               ; init boards 1-5
+   1485 20 D0 14      [ 6]  814         jsr     AUTOINIT                                ; restart animations
+   1488 60            [ 6]  815         rts
+                            816 ;
+   1489                     817 CMD_W:
+   1489 C9 57         [ 2]  818         cmp     #'W                                     ; 'W'?
+   148B D0 08         [ 4]  819         bne     L1495
+   148D AD 02 02      [ 4]  820         lda     U18_PORTB
+   1490 49 08         [ 2]  821         eor     #0x08                                   ; toggle the SPEC light
+   1492 8D 02 02      [ 4]  822         sta     U18_PORTB
+   1495                     823 L1495:
+   1495 60            [ 6]  824         rts
+                            825 ;
+                            826 ;       Channel 0x38/0x39 - board 6A, 'Z' restarts
+                            827 ;
+   1496                     828 CHNL_38:
+   1496 20 AE 14      [ 6]  829         jsr     CHKRESTART                              ; Channel 0x38/0x39: 'Z' restarts
+   1499 20 25 1C      [ 6]  830         jsr     CHNL_38XY                               ; 'X'/'Y' handler (disabled)
+   149C A5 69         [ 3]  831         lda     TAPE_BYTE
+   149E C9 4E         [ 2]  832         cmp     #'N                                     ; letters below 'N' are ignored
+   14A0 B0 01         [ 4]  833         bcs     L14A3
+   14A2 60            [ 6]  834         rts
+                            835 ;
+   14A3                     836 L14A3:
+   14A3 20 8C 12      [ 6]  837         jsr     PROCCMD                                 ; board 6A row
+   14A6 90 01         [ 4]  838         bcc     L14A9
+   14A8 60            [ 6]  839         rts
+                            840 ;
+   14A9                     841 L14A9:
+   14A9 A9 2B         [ 2]  842         lda     #0x2B                                   ; 0x2B
+   14AB 4C 8E 12      [ 3]  843         jmp     PROCCMDA                                ; else try the row for channel 0x2A (board 6B)
+                            844 ;
+   14AE                     845 CHKRESTART:
+   14AE A5 71         [ 3]  846         lda     TEST_MODE                               ; not in test mode
+   14B0 D0 06         [ 4]  847         bne     L14B8
+   14B2 A5 69         [ 3]  848         lda     TAPE_BYTE
+   14B4 C9 5A         [ 2]  849         cmp     #'Z                                     ; 'Z'?
+   14B6 F0 01         [ 4]  850         beq     L14B9
+   14B8                     851 L14B8:
+   14B8 60            [ 6]  852         rts
+                            853 ;
+   14B9                     854 L14B9:
+   14B9 68            [ 4]  855         pla                                             ; drop the CHNL_38 and CHNLJMP returns
+   14BA 68            [ 4]  856         pla
+   14BB 68            [ 4]  857         pla
+   14BC 68            [ 4]  858         pla
+   14BD A9 00         [ 2]  859         lda     #0x00
+   14BF 85 72         [ 3]  860         sta     CNT_V                                   ; leave 'V' mode
+   14C1 8D 82 02      [ 4]  861         sta     U19_PORTB                               ; CPU LEDs off
+   14C4 20 B9 1E      [ 6]  862         jsr     INITBRDS                                ; init boards
+   14C7 A5 94         [ 3]  863         lda     board_6_periph$ddr_reg_a
+   14C9 09 03         [ 2]  864         ora     #0x03                                   ; board 6A bits 0-1 on
+   14CB 85 94         [ 3]  865         sta     board_6_periph$ddr_reg_a
+   14CD 4C 90 10      [ 3]  866         jmp     RESTART                                 ; and restart
+                            867 ;
+                            868 ;       Init the animation tables and timers, and reload boards 7/8 from the settings
+                            869 ;
+   14D0                     870 AUTOINIT:
+   14D0 A9 FA         [ 2]  871         lda     #0xFA
+   14D2 85 4A         [ 3]  872         sta     ATIMER_B1
+   14D4 A9 E6         [ 2]  873         lda     #0xE6
+   14D6 85 4B         [ 3]  874         sta     ATIMER_B2
+   14D8 A9 D2         [ 2]  875         lda     #0xD2
+   14DA 85 4C         [ 3]  876         sta     ATIMER_B5
+   14DC A9 BE         [ 2]  877         lda     #0xBE
+   14DE 85 4D         [ 3]  878         sta     ATIMER_B4
+   14E0 A9 AA         [ 2]  879         lda     #0xAA
+   14E2 85 4E         [ 3]  880         sta     ATIMER_B3
+   14E4 A9 A7         [ 2]  881         lda     #<ATABLE_B1
+   14E6 85 44         [ 3]  882         sta     APTR_B1
+   14E8 A9 16         [ 2]  883         lda     #>ATABLE_B1
+   14EA 85 45         [ 3]  884         sta     APTR_B1+1
+   14EC A9 79         [ 2]  885         lda     #<ATABLE_B2
+   14EE 85 40         [ 3]  886         sta     APTR_B2
+   14F0 A9 17         [ 2]  887         lda     #>ATABLE_B2
+   14F2 85 41         [ 3]  888         sta     APTR_B2+1
+   14F4 A9 31         [ 2]  889         lda     #<ATABLE_B5
+   14F6 85 42         [ 3]  890         sta     APTR_B5
+   14F8 A9 18         [ 2]  891         lda     #>ATABLE_B5
+   14FA 85 43         [ 3]  892         sta     APTR_B5+1
+   14FC A9 C3         [ 2]  893         lda     #<ATABLE_B4
+   14FE 85 46         [ 3]  894         sta     APTR_B4
+   1500 A9 18         [ 2]  895         lda     #>ATABLE_B4
+   1502 85 47         [ 3]  896         sta     APTR_B4+1
+   1504 A9 7F         [ 2]  897         lda     #<ATABLE_B3
+   1506 85 48         [ 3]  898         sta     APTR_B3
+   1508 A9 19         [ 2]  899         lda     #>ATABLE_B3
+   150A 85 49         [ 3]  900         sta     APTR_B3+1
+   150C 4C 42 15      [ 3]  901         jmp     AUTOLIGHTS                              ; and reload boards 7/8
+                            902 ;
+                            903 ;       Alternate animation init, using the ATABLE2_* tables (never called)
+                            904 ;
+   150F                     905 ALTINIT:
+   150F A9 0D         [ 2]  906         lda     #<ATABLE2_B1
+   1511 85 44         [ 3]  907         sta     APTR_B1
+   1513 A9 1A         [ 2]  908         lda     #>ATABLE2_B1
+   1515 85 45         [ 3]  909         sta     APTR_B1+1
+   1517 A9 63         [ 2]  910         lda     #<ATABLE2_B2
+   1519 85 40         [ 3]  911         sta     APTR_B2
+   151B A9 1A         [ 2]  912         lda     #>ATABLE2_B2
+   151D 85 41         [ 3]  913         sta     APTR_B2+1
+   151F A9 95         [ 2]  914         lda     #<ATABLE2_B5
+   1521 85 42         [ 3]  915         sta     APTR_B5
+   1523 A9 1A         [ 2]  916         lda     #>ATABLE2_B5
+   1525 85 43         [ 3]  917         sta     APTR_B5+1
+   1527 A9 DB         [ 2]  918         lda     #<ATABLE2_B4
+   1529 85 46         [ 3]  919         sta     APTR_B4
+   152B A9 1A         [ 2]  920         lda     #>ATABLE2_B4
+   152D 85 47         [ 3]  921         sta     APTR_B4+1
+   152F A9 ED         [ 2]  922         lda     #<ATABLE2_B3
+   1531 85 48         [ 3]  923         sta     APTR_B3
+   1533 A9 1A         [ 2]  924         lda     #>ATABLE2_B3
+   1535 85 49         [ 3]  925         sta     APTR_B3+1
+   1537 AD 0C 10      [ 4]  926         lda     CFG_V8A
+   153A 85 9C         [ 3]  927         sta     board_8_periph$ddr_reg_a
+   153C AD 0D 10      [ 4]  928         lda     CFG_V8B
+   153F 85 9E         [ 3]  929         sta     board_8_periph$ddr_reg_b
+   1541 60            [ 6]  930         rts
+                            931 ;
+                            932 ;       Load boards 7/8 from the settings
+                            933 ;
+   1542                     934 AUTOLIGHTS:
+   1542 AD 00 10      [ 4]  935         lda     CFG_LIGHT7A
+   1545 85 98         [ 3]  936         sta     board_7_periph$ddr_reg_a
+   1547 AD 01 10      [ 4]  937         lda     CFG_LIGHT7B
+   154A 85 9A         [ 3]  938         sta     board_7_periph$ddr_reg_b
+   154C AD 02 10      [ 4]  939         lda     CFG_LIGHT8A
+   154F 85 9C         [ 3]  940         sta     board_8_periph$ddr_reg_a
+   1551 AD 03 10      [ 4]  941         lda     CFG_LIGHT8B
+   1554 85 9E         [ 3]  942         sta     board_8_periph$ddr_reg_b
+   1556 60            [ 6]  943         rts
+                            944 ;
+                            945 ;       Run the animations enabled in CFG_ANIM
+                            946 ;       Tables are (time, value) pairs, time in 0.1s counting down, 0xFF = end
+                            947 ;
+   1557                     948 AUPDATE:
+   1557 AD 06 10      [ 4]  949         lda     CFG_ANIM                                ; board 1 animation enabled?
+   155A 29 01         [ 2]  950         and     #0x01
+   155C F0 03         [ 4]  951         beq     L1561
+   155E 20 8A 15      [ 6]  952         jsr     AUPD_B1                                 ; animate board 1
+   1561                     953 L1561:
+   1561 AD 06 10      [ 4]  954         lda     CFG_ANIM                                ; board 2 animation enabled?
+   1564 29 02         [ 2]  955         and     #0x02
+   1566 F0 03         [ 4]  956         beq     L156B
+   1568 20 C3 15      [ 6]  957         jsr     AUPD_B2                                 ; animate board 2
+   156B                     958 L156B:
+   156B AD 06 10      [ 4]  959         lda     CFG_ANIM                                ; board 5 animation enabled?
+   156E 29 04         [ 2]  960         and     #0x04
+   1570 F0 03         [ 4]  961         beq     L1575
+   1572 20 FC 15      [ 6]  962         jsr     AUPD_B5                                 ; animate board 5
+   1575                     963 L1575:
+   1575 AD 06 10      [ 4]  964         lda     CFG_ANIM                                ; board 4 animation enabled?
+   1578 29 08         [ 2]  965         and     #0x08
+   157A F0 03         [ 4]  966         beq     L157F
+   157C 20 35 16      [ 6]  967         jsr     AUPD_B4                                 ; animate board 4
+   157F                     968 L157F:
+   157F AD 06 10      [ 4]  969         lda     CFG_ANIM                                ; board 3 animation enabled?
+   1582 29 10         [ 2]  970         and     #0x10
+   1584 F0 03         [ 4]  971         beq     L1589
+   1586 20 6E 16      [ 6]  972         jsr     AUPD_B3                                 ; animate board 3
+   1589                     973 L1589:
+   1589 60            [ 6]  974         rts
+                            975 ;
+   158A                     976 AUPD_B1:
+   158A A0 00         [ 2]  977         ldy     #0x00
+   158C B1 44         [ 6]  978         lda     [APTR_B1],y
+   158E C9 FF         [ 2]  979         cmp     #0xFF
+   1590 F0 17         [ 4]  980         beq     L15A9
+   1592 C5 4A         [ 3]  981         cmp     ATIMER_B1
+   1594 90 12         [ 4]  982         bcc     L15A8
+   1596 C8            [ 2]  983         iny
+   1597 B1 44         [ 6]  984         lda     [APTR_B1],y
+   1599 85 80         [ 3]  985         sta     board_1_periph$ddr_reg_a
+   159B 18            [ 2]  986         clc
+   159C A5 44         [ 3]  987         lda     APTR_B1
+   159E 69 02         [ 2]  988         adc     #0x02
+   15A0 85 44         [ 3]  989         sta     APTR_B1
+   15A2 A5 45         [ 3]  990         lda     APTR_B1+1
+   15A4 69 00         [ 2]  991         adc     #0x00
+   15A6 85 45         [ 3]  992         sta     APTR_B1+1
+   15A8                     993 L15A8:
+   15A8 60            [ 6]  994         rts
+                            995 ;
+   15A9                     996 L15A9:
+   15A9 A9 A7         [ 2]  997         lda     #<ATABLE_B1                             ; end of table: start over
+   15AB 85 44         [ 3]  998         sta     APTR_B1
+   15AD A9 16         [ 2]  999         lda     #>ATABLE_B1
+   15AF 85 45         [ 3] 1000         sta     APTR_B1+1
+   15B1 4C BC 15      [ 3] 1001         jmp     L15BC
+                           1002 ;
+   15B4                    1003 L15B4:
+   15B4 A9 0D         [ 2] 1004         lda     #<ATABLE2_B1                            ; unused: start over with the alternate table
+   15B6 85 44         [ 3] 1005         sta     APTR_B1
+   15B8 A9 1A         [ 2] 1006         lda     #>ATABLE2_B1
+   15BA 85 45         [ 3] 1007         sta     APTR_B1+1
+   15BC                    1008 L15BC:
+   15BC A9 FA         [ 2] 1009         lda     #0xFA
+   15BE 85 4A         [ 3] 1010         sta     ATIMER_B1
+   15C0 4C A8 15      [ 3] 1011         jmp     L15A8
+                           1012 ;
+   15C3                    1013 AUPD_B2:
+   15C3 A0 00         [ 2] 1014         ldy     #0x00
+   15C5 B1 40         [ 6] 1015         lda     [APTR_B2],y
+   15C7 C9 FF         [ 2] 1016         cmp     #0xFF
+   15C9 F0 17         [ 4] 1017         beq     L15E2
+   15CB C5 4B         [ 3] 1018         cmp     ATIMER_B2
+   15CD 90 12         [ 4] 1019         bcc     L15E1
+   15CF C8            [ 2] 1020         iny
+   15D0 B1 40         [ 6] 1021         lda     [APTR_B2],y
+   15D2 85 84         [ 3] 1022         sta     board_2_periph$ddr_reg_a
+   15D4 18            [ 2] 1023         clc
+   15D5 A5 40         [ 3] 1024         lda     APTR_B2
+   15D7 69 02         [ 2] 1025         adc     #0x02
+   15D9 85 40         [ 3] 1026         sta     APTR_B2
+   15DB A5 41         [ 3] 1027         lda     APTR_B2+1
+   15DD 69 00         [ 2] 1028         adc     #0x00
+   15DF 85 41         [ 3] 1029         sta     APTR_B2+1
+   15E1                    1030 L15E1:
+   15E1 60            [ 6] 1031         rts
+                           1032 ;
+   15E2                    1033 L15E2:
+   15E2 A9 79         [ 2] 1034         lda     #<ATABLE_B2                             ; end of table: start over
+   15E4 85 40         [ 3] 1035         sta     APTR_B2
+   15E6 A9 17         [ 2] 1036         lda     #>ATABLE_B2
+   15E8 85 41         [ 3] 1037         sta     APTR_B2+1
+   15EA 4C F5 15      [ 3] 1038         jmp     L15F5
+                           1039 ;
+   15ED                    1040 L15ED:
+   15ED A9 63         [ 2] 1041         lda     #<ATABLE2_B2                            ; unused: start over with the alternate table
+   15EF 85 40         [ 3] 1042         sta     APTR_B2
+   15F1 A9 1A         [ 2] 1043         lda     #>ATABLE2_B2
+   15F3 85 41         [ 3] 1044         sta     APTR_B2+1
+   15F5                    1045 L15F5:
+   15F5 A9 E6         [ 2] 1046         lda     #0xE6
+   15F7 85 4B         [ 3] 1047         sta     ATIMER_B2
+   15F9 4C E1 15      [ 3] 1048         jmp     L15E1
+                           1049 ;
+   15FC                    1050 AUPD_B5:
+   15FC A0 00         [ 2] 1051         ldy     #0x00
+   15FE B1 42         [ 6] 1052         lda     [APTR_B5],y
+   1600 C9 FF         [ 2] 1053         cmp     #0xFF
+   1602 F0 17         [ 4] 1054         beq     L161B
+   1604 C5 4C         [ 3] 1055         cmp     ATIMER_B5
+   1606 90 12         [ 4] 1056         bcc     L161A
+   1608 C8            [ 2] 1057         iny
+   1609 B1 42         [ 6] 1058         lda     [APTR_B5],y
+   160B 85 90         [ 3] 1059         sta     board_5_periph$ddr_reg_a
+   160D 18            [ 2] 1060         clc
+   160E A5 42         [ 3] 1061         lda     APTR_B5
+   1610 69 02         [ 2] 1062         adc     #0x02
+   1612 85 42         [ 3] 1063         sta     APTR_B5
+   1614 A5 43         [ 3] 1064         lda     APTR_B5+1
+   1616 69 00         [ 2] 1065         adc     #0x00
+   1618 85 43         [ 3] 1066         sta     APTR_B5+1
+   161A                    1067 L161A:
+   161A 60            [ 6] 1068         rts
+                           1069 ;
+   161B                    1070 L161B:
+   161B A9 31         [ 2] 1071         lda     #<ATABLE_B5                             ; end of table: start over
+   161D 85 42         [ 3] 1072         sta     APTR_B5
+   161F A9 18         [ 2] 1073         lda     #>ATABLE_B5
+   1621 85 43         [ 3] 1074         sta     APTR_B5+1
+   1623 4C 2E 16      [ 3] 1075         jmp     L162E
+                           1076 ;
+   1626                    1077 L1626:
+   1626 A9 95         [ 2] 1078         lda     #<ATABLE2_B5                            ; unused: start over with the alternate table
+   1628 85 42         [ 3] 1079         sta     APTR_B5
+   162A A9 1A         [ 2] 1080         lda     #>ATABLE2_B5
+   162C 85 43         [ 3] 1081         sta     APTR_B5+1
+   162E                    1082 L162E:
+   162E A9 D2         [ 2] 1083         lda     #0xD2
+   1630 85 4C         [ 3] 1084         sta     ATIMER_B5
+   1632 4C 1A 16      [ 3] 1085         jmp     L161A
+                           1086 ;
+   1635                    1087 AUPD_B4:
+   1635 A0 00         [ 2] 1088         ldy     #0x00
+   1637 B1 46         [ 6] 1089         lda     [APTR_B4],y
+   1639 C9 FF         [ 2] 1090         cmp     #0xFF
+   163B F0 17         [ 4] 1091         beq     L1654
+   163D C5 4D         [ 3] 1092         cmp     ATIMER_B4
+   163F 90 12         [ 4] 1093         bcc     L1653
+   1641 C8            [ 2] 1094         iny
+   1642 B1 46         [ 6] 1095         lda     [APTR_B4],y
+   1644 85 8C         [ 3] 1096         sta     board_4_periph$ddr_reg_a
+   1646 18            [ 2] 1097         clc
+   1647 A5 46         [ 3] 1098         lda     APTR_B4
+   1649 69 02         [ 2] 1099         adc     #0x02
+   164B 85 46         [ 3] 1100         sta     APTR_B4
+   164D A5 47         [ 3] 1101         lda     APTR_B4+1
+   164F 69 00         [ 2] 1102         adc     #0x00
+   1651 85 47         [ 3] 1103         sta     APTR_B4+1
+   1653                    1104 L1653:
+   1653 60            [ 6] 1105         rts
+                           1106 ;
+   1654                    1107 L1654:
+   1654 A9 C3         [ 2] 1108         lda     #<ATABLE_B4                             ; end of table: start over
+   1656 85 46         [ 3] 1109         sta     APTR_B4
+   1658 A9 18         [ 2] 1110         lda     #>ATABLE_B4
+   165A 85 47         [ 3] 1111         sta     APTR_B4+1
+   165C 4C 67 16      [ 3] 1112         jmp     L1667
+                           1113 ;
+   165F                    1114 L165F:
+   165F A9 DB         [ 2] 1115         lda     #<ATABLE2_B4                            ; unused: start over with the alternate table
+   1661 85 46         [ 3] 1116         sta     APTR_B4
+   1663 A9 1A         [ 2] 1117         lda     #>ATABLE2_B4
+   1665 85 47         [ 3] 1118         sta     APTR_B4+1
+   1667                    1119 L1667:
+   1667 A9 BE         [ 2] 1120         lda     #0xBE
+   1669 85 4D         [ 3] 1121         sta     ATIMER_B4
+   166B 4C 53 16      [ 3] 1122         jmp     L1653
+                           1123 ;
+   166E                    1124 AUPD_B3:
+   166E A0 00         [ 2] 1125         ldy     #0x00
+   1670 B1 48         [ 6] 1126         lda     [APTR_B3],y
+   1672 C9 FF         [ 2] 1127         cmp     #0xFF
+   1674 F0 17         [ 4] 1128         beq     L168D
+   1676 C5 4E         [ 3] 1129         cmp     ATIMER_B3
+   1678 90 12         [ 4] 1130         bcc     L168C
+   167A C8            [ 2] 1131         iny
+   167B B1 48         [ 6] 1132         lda     [APTR_B3],y
+   167D 85 88         [ 3] 1133         sta     board_3_periph$ddr_reg_a
+   167F 18            [ 2] 1134         clc
+   1680 A5 48         [ 3] 1135         lda     APTR_B3
+   1682 69 02         [ 2] 1136         adc     #0x02
+   1684 85 48         [ 3] 1137         sta     APTR_B3
+   1686 A5 49         [ 3] 1138         lda     APTR_B3+1
+   1688 69 00         [ 2] 1139         adc     #0x00
+   168A 85 49         [ 3] 1140         sta     APTR_B3+1
+   168C                    1141 L168C:
+   168C 60            [ 6] 1142         rts
+                           1143 ;
+   168D                    1144 L168D:
+   168D A9 7F         [ 2] 1145         lda     #<ATABLE_B3                             ; end of table: start over
+   168F 85 48         [ 3] 1146         sta     APTR_B3
+   1691 A9 19         [ 2] 1147         lda     #>ATABLE_B3
+   1693 85 49         [ 3] 1148         sta     APTR_B3+1
+   1695 4C A0 16      [ 3] 1149         jmp     L16A0
+                           1150 ;
+   1698                    1151 L1698:
+   1698 A9 ED         [ 2] 1152         lda     #<ATABLE2_B3                            ; unused: start over with the alternate table
+   169A 85 48         [ 3] 1153         sta     APTR_B3
+   169C A9 1A         [ 2] 1154         lda     #>ATABLE2_B3
+   169E 85 49         [ 3] 1155         sta     APTR_B3+1
+   16A0                    1156 L16A0:
+   16A0 A9 AA         [ 2] 1157         lda     #0xAA
+   16A2 85 4E         [ 3] 1158         sta     ATIMER_B3
+   16A4 4C 8C 16      [ 3] 1159         jmp     L168C
+                           1160 ;
+                           1161 ;       Animation tables: (time, value) pairs, 0xFF = end
+                           1162 ;
+   16A7                    1163 ATABLE_B1:
+   16A7 FA 20              1164         .db     0xFA, 0x20
+   16A9 FA 20              1165         .db     0xFA, 0x20
+   16AB F6 22              1166         .db     0xF6, 0x22
+   16AD F5 20              1167         .db     0xF5, 0x20
+   16AF F5 20              1168         .db     0xF5, 0x20
+   16B1 F3 22              1169         .db     0xF3, 0x22
+   16B3 F2 20              1170         .db     0xF2, 0x20
+   16B5 E5 22              1171         .db     0xE5, 0x22
+   16B7 E5 22              1172         .db     0xE5, 0x22
+   16B9 E2 20              1173         .db     0xE2, 0x20
+   16BB D2 20              1174         .db     0xD2, 0x20
+   16BD BE 00              1175         .db     0xBE, 0x00
+   16BF BC 22              1176         .db     0xBC, 0x22
+   16C1 BB 30              1177         .db     0xBB, 0x30
+   16C3 B9 32              1178         .db     0xB9, 0x32
+   16C5 B9 32              1179         .db     0xB9, 0x32
+   16C7 B7 30              1180         .db     0xB7, 0x30
+   16C9 B6 32              1181         .db     0xB6, 0x32
+   16CB B5 30              1182         .db     0xB5, 0x30
+   16CD B4 32              1183         .db     0xB4, 0x32
+   16CF B4 32              1184         .db     0xB4, 0x32
+   16D1 B3 20              1185         .db     0xB3, 0x20
+   16D3 B3 20              1186         .db     0xB3, 0x20
+   16D5 B1 A0              1187         .db     0xB1, 0xA0
+   16D7 B1 A0              1188         .db     0xB1, 0xA0
+   16D9 B0 A2              1189         .db     0xB0, 0xA2
+   16DB AF A0              1190         .db     0xAF, 0xA0
+   16DD AF A6              1191         .db     0xAF, 0xA6
+   16DF AE A0              1192         .db     0xAE, 0xA0
+   16E1 AE A6              1193         .db     0xAE, 0xA6
+   16E3 AD A4              1194         .db     0xAD, 0xA4
+   16E5 AC A0              1195         .db     0xAC, 0xA0
+   16E7 AC A0              1196         .db     0xAC, 0xA0
+   16E9 AB A0              1197         .db     0xAB, 0xA0
+   16EB AA A0              1198         .db     0xAA, 0xA0
+   16ED AA A0              1199         .db     0xAA, 0xA0
+   16EF A2 80              1200         .db     0xA2, 0x80
+   16F1 A0 A0              1201         .db     0xA0, 0xA0
+   16F3 A0 A0              1202         .db     0xA0, 0xA0
+   16F5 8D 80              1203         .db     0x8D, 0x80
+   16F7 8A A0              1204         .db     0x8A, 0xA0
+   16F9 7E 80              1205         .db     0x7E, 0x80
+   16FB 7B A0              1206         .db     0x7B, 0xA0
+   16FD 79 A4              1207         .db     0x79, 0xA4
+   16FF 78 A0              1208         .db     0x78, 0xA0
+   1701 77 A4              1209         .db     0x77, 0xA4
+   1703 76 A0              1210         .db     0x76, 0xA0
+   1705 75 A4              1211         .db     0x75, 0xA4
+   1707 74 A0              1212         .db     0x74, 0xA0
+   1709 73 A4              1213         .db     0x73, 0xA4
+   170B 72 A0              1214         .db     0x72, 0xA0
+   170D 71 A4              1215         .db     0x71, 0xA4
+   170F 70 A0              1216         .db     0x70, 0xA0
+   1711 6F A4              1217         .db     0x6F, 0xA4
+   1713 6E A0              1218         .db     0x6E, 0xA0
+   1715 6D A4              1219         .db     0x6D, 0xA4
+   1717 6C A0              1220         .db     0x6C, 0xA0
+   1719 69 80              1221         .db     0x69, 0x80
+   171B 69 80              1222         .db     0x69, 0x80
+   171D 67 A0              1223         .db     0x67, 0xA0
+   171F 5E 20              1224         .db     0x5E, 0x20
+   1721 58 24              1225         .db     0x58, 0x24
+   1723 57 20              1226         .db     0x57, 0x20
+   1725 57 20              1227         .db     0x57, 0x20
+   1727 56 24              1228         .db     0x56, 0x24
+   1729 55 20              1229         .db     0x55, 0x20
+   172B 54 24              1230         .db     0x54, 0x24
+   172D 54 24              1231         .db     0x54, 0x24
+   172F 53 20              1232         .db     0x53, 0x20
+   1731 52 24              1233         .db     0x52, 0x24
+   1733 52 24              1234         .db     0x52, 0x24
+   1735 50 20              1235         .db     0x50, 0x20
+   1737 4F 24              1236         .db     0x4F, 0x24
+   1739 4E 20              1237         .db     0x4E, 0x20
+   173B 4D 24              1238         .db     0x4D, 0x24
+   173D 4C 20              1239         .db     0x4C, 0x20
+   173F 4C 20              1240         .db     0x4C, 0x20
+   1741 4B 24              1241         .db     0x4B, 0x24
+   1743 4A 20              1242         .db     0x4A, 0x20
+   1745 49 20              1243         .db     0x49, 0x20
+   1747 49 00              1244         .db     0x49, 0x00
+   1749 48 20              1245         .db     0x48, 0x20
+   174B 47 20              1246         .db     0x47, 0x20
+   174D 47 20              1247         .db     0x47, 0x20
+   174F 46 20              1248         .db     0x46, 0x20
+   1751 45 24              1249         .db     0x45, 0x24
+   1753 45 24              1250         .db     0x45, 0x24
+   1755 44 20              1251         .db     0x44, 0x20
+   1757 42 20              1252         .db     0x42, 0x20
+   1759 42 20              1253         .db     0x42, 0x20
+   175B 37 04              1254         .db     0x37, 0x04
+   175D 35 20              1255         .db     0x35, 0x20
+   175F 2E 04              1256         .db     0x2E, 0x04
+   1761 2E 04              1257         .db     0x2E, 0x04
+   1763 2D 20              1258         .db     0x2D, 0x20
+   1765 23 24              1259         .db     0x23, 0x24
+   1767 21 20              1260         .db     0x21, 0x20
+   1769 17 24              1261         .db     0x17, 0x24
+   176B 13 00              1262         .db     0x13, 0x00
+   176D 11 24              1263         .db     0x11, 0x24
+   176F 10 30              1264         .db     0x10, 0x30
+   1771 07 34              1265         .db     0x07, 0x34
+   1773 06 30              1266         .db     0x06, 0x30
+   1775 05 30              1267         .db     0x05, 0x30
+   1777 FF FF              1268         .db     0xFF, 0xFF
+                           1269 ;
+   1779                    1270 ATABLE_B2:
+   1779 D7 22              1271         .db     0xD7, 0x22
+   177B D5 20              1272         .db     0xD5, 0x20
+   177D C9 22              1273         .db     0xC9, 0x22
+   177F C7 20              1274         .db     0xC7, 0x20
+   1781 C4 24              1275         .db     0xC4, 0x24
+   1783 C3 20              1276         .db     0xC3, 0x20
+   1785 C2 24              1277         .db     0xC2, 0x24
+   1787 C1 20              1278         .db     0xC1, 0x20
+   1789 BF 24              1279         .db     0xBF, 0x24
+   178B BF 24              1280         .db     0xBF, 0x24
+   178D BE 20              1281         .db     0xBE, 0x20
+   178F BD 24              1282         .db     0xBD, 0x24
+   1791 BC 20              1283         .db     0xBC, 0x20
+   1793 BB 24              1284         .db     0xBB, 0x24
+   1795 BA 20              1285         .db     0xBA, 0x20
+   1797 B9 20              1286         .db     0xB9, 0x20
+   1799 B8 24              1287         .db     0xB8, 0x24
+   179B B7 20              1288         .db     0xB7, 0x20
+   179D B4 00              1289         .db     0xB4, 0x00
+   179F B4 00              1290         .db     0xB4, 0x00
+   17A1 B2 20              1291         .db     0xB2, 0x20
+   17A3 A9 20              1292         .db     0xA9, 0x20
+   17A5 A3 20              1293         .db     0xA3, 0x20
+   17A7 A2 20              1294         .db     0xA2, 0x20
+   17A9 A1 20              1295         .db     0xA1, 0x20
+   17AB A0 20              1296         .db     0xA0, 0x20
+   17AD A0 20              1297         .db     0xA0, 0x20
+   17AF 9F 20              1298         .db     0x9F, 0x20
+   17B1 9F 20              1299         .db     0x9F, 0x20
+   17B3 9E 20              1300         .db     0x9E, 0x20
+   17B5 9D 24              1301         .db     0x9D, 0x24
+   17B7 9D 24              1302         .db     0x9D, 0x24
+   17B9 9B 20              1303         .db     0x9B, 0x20
+   17BB 9A 24              1304         .db     0x9A, 0x24
+   17BD 99 20              1305         .db     0x99, 0x20
+   17BF 98 20              1306         .db     0x98, 0x20
+   17C1 97 24              1307         .db     0x97, 0x24
+   17C3 97 24              1308         .db     0x97, 0x24
+   17C5 95 20              1309         .db     0x95, 0x20
+   17C7 95 20              1310         .db     0x95, 0x20
+   17C9 94 00              1311         .db     0x94, 0x00
+   17CB 94 00              1312         .db     0x94, 0x00
+   17CD 93 20              1313         .db     0x93, 0x20
+   17CF 92 00              1314         .db     0x92, 0x00
+   17D1 92 00              1315         .db     0x92, 0x00
+   17D3 91 20              1316         .db     0x91, 0x20
+   17D5 90 20              1317         .db     0x90, 0x20
+   17D7 90 20              1318         .db     0x90, 0x20
+   17D9 8F 20              1319         .db     0x8F, 0x20
+   17DB 8D 20              1320         .db     0x8D, 0x20
+   17DD 8D 20              1321         .db     0x8D, 0x20
+   17DF 81 00              1322         .db     0x81, 0x00
+   17E1 7F 20              1323         .db     0x7F, 0x20
+   17E3 79 00              1324         .db     0x79, 0x00
+   17E5 79 00              1325         .db     0x79, 0x00
+   17E7 78 20              1326         .db     0x78, 0x20
+   17E9 76 20              1327         .db     0x76, 0x20
+   17EB 6B 00              1328         .db     0x6B, 0x00
+   17ED 69 20              1329         .db     0x69, 0x20
+   17EF 5E 00              1330         .db     0x5E, 0x00
+   17F1 5C 20              1331         .db     0x5C, 0x20
+   17F3 5B 30              1332         .db     0x5B, 0x30
+   17F5 52 10              1333         .db     0x52, 0x10
+   17F7 51 30              1334         .db     0x51, 0x30
+   17F9 50 30              1335         .db     0x50, 0x30
+   17FB 50 30              1336         .db     0x50, 0x30
+   17FD 4F 20              1337         .db     0x4F, 0x20
+   17FF 4E 20              1338         .db     0x4E, 0x20
+   1801 4E 20              1339         .db     0x4E, 0x20
+   1803 4D 20              1340         .db     0x4D, 0x20
+   1805 46 A0              1341         .db     0x46, 0xA0
+   1807 45 A0              1342         .db     0x45, 0xA0
+   1809 3D A0              1343         .db     0x3D, 0xA0
+   180B 3D A0              1344         .db     0x3D, 0xA0
+   180D 39 20              1345         .db     0x39, 0x20
+   180F 2A 00              1346         .db     0x2A, 0x00
+   1811 28 20              1347         .db     0x28, 0x20
+   1813 1E 00              1348         .db     0x1E, 0x00
+   1815 1C 22              1349         .db     0x1C, 0x22
+   1817 1C 22              1350         .db     0x1C, 0x22
+   1819 1B 20              1351         .db     0x1B, 0x20
+   181B 1A 22              1352         .db     0x1A, 0x22
+   181D 19 20              1353         .db     0x19, 0x20
+   181F 18 22              1354         .db     0x18, 0x22
+   1821 18 22              1355         .db     0x18, 0x22
+   1823 16 20              1356         .db     0x16, 0x20
+   1825 15 22              1357         .db     0x15, 0x22
+   1827 15 22              1358         .db     0x15, 0x22
+   1829 14 A0              1359         .db     0x14, 0xA0
+   182B 13 A2              1360         .db     0x13, 0xA2
+   182D 11 A0              1361         .db     0x11, 0xA0
+   182F FF FF              1362         .db     0xFF, 0xFF
+                           1363 ;
+   1831                    1364 ATABLE_B5:
+   1831 CD 20              1365         .db     0xCD, 0x20
+   1833 CC 20              1366         .db     0xCC, 0x20
+   1835 CB 20              1367         .db     0xCB, 0x20
+   1837 CB 20              1368         .db     0xCB, 0x20
+   1839 CA 00              1369         .db     0xCA, 0x00
+   183B C9 20              1370         .db     0xC9, 0x20
+   183D C9 20              1371         .db     0xC9, 0x20
+   183F C8 20              1372         .db     0xC8, 0x20
+   1841 C1 A0              1373         .db     0xC1, 0xA0
+   1843 C0 A0              1374         .db     0xC0, 0xA0
+   1845 B8 A0              1375         .db     0xB8, 0xA0
+   1847 B8 20              1376         .db     0xB8, 0x20
+   1849 B4 20              1377         .db     0xB4, 0x20
+   184B A6 00              1378         .db     0xA6, 0x00
+   184D A4 20              1379         .db     0xA4, 0x20
+   184F 99 00              1380         .db     0x99, 0x00
+   1851 97 22              1381         .db     0x97, 0x22
+   1853 97 22              1382         .db     0x97, 0x22
+   1855 96 20              1383         .db     0x96, 0x20
+   1857 95 22              1384         .db     0x95, 0x22
+   1859 94 20              1385         .db     0x94, 0x20
+   185B 93 22              1386         .db     0x93, 0x22
+   185D 93 22              1387         .db     0x93, 0x22
+   185F 91 20              1388         .db     0x91, 0x20
+   1861 90 20              1389         .db     0x90, 0x20
+   1863 90 20              1390         .db     0x90, 0x20
+   1865 8D A0              1391         .db     0x8D, 0xA0
+   1867 8C A0              1392         .db     0x8C, 0xA0
+   1869 7D A2              1393         .db     0x7D, 0xA2
+   186B 7D A2              1394         .db     0x7D, 0xA2
+   186D 7B A0              1395         .db     0x7B, 0xA0
+   186F 7B A0              1396         .db     0x7B, 0xA0
+   1871 79 A2              1397         .db     0x79, 0xA2
+   1873 79 A2              1398         .db     0x79, 0xA2
+   1875 77 A0              1399         .db     0x77, 0xA0
+   1877 77 A0              1400         .db     0x77, 0xA0
+   1879 76 80              1401         .db     0x76, 0x80
+   187B 75 A0              1402         .db     0x75, 0xA0
+   187D 6E 20              1403         .db     0x6E, 0x20
+   187F 67 24              1404         .db     0x67, 0x24
+   1881 66 20              1405         .db     0x66, 0x20
+   1883 65 24              1406         .db     0x65, 0x24
+   1885 64 20              1407         .db     0x64, 0x20
+   1887 63 24              1408         .db     0x63, 0x24
+   1889 63 24              1409         .db     0x63, 0x24
+   188B 61 20              1410         .db     0x61, 0x20
+   188D 60 24              1411         .db     0x60, 0x24
+   188F 5F 20              1412         .db     0x5F, 0x20
+   1891 5E 20              1413         .db     0x5E, 0x20
+   1893 5D 24              1414         .db     0x5D, 0x24
+   1895 5C 20              1415         .db     0x5C, 0x20
+   1897 5B 24              1416         .db     0x5B, 0x24
+   1899 5A 20              1417         .db     0x5A, 0x20
+   189B 59 24              1418         .db     0x59, 0x24
+   189D 58 20              1419         .db     0x58, 0x20
+   189F 56 20              1420         .db     0x56, 0x20
+   18A1 55 04              1421         .db     0x55, 0x04
+   18A3 54 00              1422         .db     0x54, 0x00
+   18A5 53 24              1423         .db     0x53, 0x24
+   18A7 52 20              1424         .db     0x52, 0x20
+   18A9 52 20              1425         .db     0x52, 0x20
+   18AB 4F 24              1426         .db     0x4F, 0x24
+   18AD 4F 24              1427         .db     0x4F, 0x24
+   18AF 4E 30              1428         .db     0x4E, 0x30
+   18B1 4D 30              1429         .db     0x4D, 0x30
+   18B3 47 10              1430         .db     0x47, 0x10
+   18B5 45 30              1431         .db     0x45, 0x30
+   18B7 35 30              1432         .db     0x35, 0x30
+   18B9 33 10              1433         .db     0x33, 0x10
+   18BB 31 30              1434         .db     0x31, 0x30
+   18BD 31 30              1435         .db     0x31, 0x30
+   18BF 1D 20              1436         .db     0x1D, 0x20
+   18C1 FF FF              1437         .db     0xFF, 0xFF
+                           1438 ;
+   18C3                    1439 ATABLE_B4:
+   18C3 BE 00              1440         .db     0xBE, 0x00
+   18C5 BC 22              1441         .db     0xBC, 0x22
+   18C7 BB 30              1442         .db     0xBB, 0x30
+   18C9 B9 32              1443         .db     0xB9, 0x32
+   18CB B9 32              1444         .db     0xB9, 0x32
+   18CD B7 30              1445         .db     0xB7, 0x30
+   18CF B6 32              1446         .db     0xB6, 0x32
+   18D1 B5 30              1447         .db     0xB5, 0x30
+   18D3 B4 32              1448         .db     0xB4, 0x32
+   18D5 B4 32              1449         .db     0xB4, 0x32
+   18D7 B3 20              1450         .db     0xB3, 0x20
+   18D9 B3 20              1451         .db     0xB3, 0x20
+   18DB B1 A0              1452         .db     0xB1, 0xA0
+   18DD B1 A0              1453         .db     0xB1, 0xA0
+   18DF B0 A2              1454         .db     0xB0, 0xA2
+   18E1 AF A0              1455         .db     0xAF, 0xA0
+   18E3 AF A6              1456         .db     0xAF, 0xA6
+   18E5 AE A0              1457         .db     0xAE, 0xA0
+   18E7 AE A6              1458         .db     0xAE, 0xA6
+   18E9 AD A4              1459         .db     0xAD, 0xA4
+   18EB AC A0              1460         .db     0xAC, 0xA0
+   18ED AC A0              1461         .db     0xAC, 0xA0
+   18EF AB A0              1462         .db     0xAB, 0xA0
+   18F1 AA A0              1463         .db     0xAA, 0xA0
+   18F3 AA A0              1464         .db     0xAA, 0xA0
+   18F5 A2 80              1465         .db     0xA2, 0x80
+   18F7 A0 A0              1466         .db     0xA0, 0xA0
+   18F9 A0 A0              1467         .db     0xA0, 0xA0
+   18FB 8D 80              1468         .db     0x8D, 0x80
+   18FD 8A A0              1469         .db     0x8A, 0xA0
+   18FF 7E 80              1470         .db     0x7E, 0x80
+   1901 7B A0              1471         .db     0x7B, 0xA0
+   1903 79 A4              1472         .db     0x79, 0xA4
+   1905 78 A0              1473         .db     0x78, 0xA0
+   1907 77 A4              1474         .db     0x77, 0xA4
+   1909 76 A0              1475         .db     0x76, 0xA0
+   190B 75 A4              1476         .db     0x75, 0xA4
+   190D 74 A0              1477         .db     0x74, 0xA0
+   190F 73 A4              1478         .db     0x73, 0xA4
+   1911 72 A0              1479         .db     0x72, 0xA0
+   1913 71 A4              1480         .db     0x71, 0xA4
+   1915 70 A0              1481         .db     0x70, 0xA0
+   1917 6F A4              1482         .db     0x6F, 0xA4
+   1919 6E A0              1483         .db     0x6E, 0xA0
+   191B 6D A4              1484         .db     0x6D, 0xA4
+   191D 6C A0              1485         .db     0x6C, 0xA0
+   191F 69 80              1486         .db     0x69, 0x80
+   1921 69 80              1487         .db     0x69, 0x80
+   1923 67 A0              1488         .db     0x67, 0xA0
+   1925 5E 20              1489         .db     0x5E, 0x20
+   1927 58 24              1490         .db     0x58, 0x24
+   1929 57 20              1491         .db     0x57, 0x20
+   192B 57 20              1492         .db     0x57, 0x20
+   192D 56 24              1493         .db     0x56, 0x24
+   192F 55 20              1494         .db     0x55, 0x20
+   1931 54 24              1495         .db     0x54, 0x24
+   1933 54 24              1496         .db     0x54, 0x24
+   1935 53 20              1497         .db     0x53, 0x20
+   1937 52 24              1498         .db     0x52, 0x24
+   1939 52 24              1499         .db     0x52, 0x24
+   193B 50 20              1500         .db     0x50, 0x20
+   193D 4F 24              1501         .db     0x4F, 0x24
+   193F 4E 20              1502         .db     0x4E, 0x20
+   1941 4D 24              1503         .db     0x4D, 0x24
+   1943 4C 20              1504         .db     0x4C, 0x20
+   1945 4C 20              1505         .db     0x4C, 0x20
+   1947 4B 24              1506         .db     0x4B, 0x24
+   1949 4A 20              1507         .db     0x4A, 0x20
+   194B 49 20              1508         .db     0x49, 0x20
+   194D 49 00              1509         .db     0x49, 0x00
+   194F 48 20              1510         .db     0x48, 0x20
+   1951 47 20              1511         .db     0x47, 0x20
+   1953 47 20              1512         .db     0x47, 0x20
+   1955 46 20              1513         .db     0x46, 0x20
+   1957 45 24              1514         .db     0x45, 0x24
+   1959 45 24              1515         .db     0x45, 0x24
+   195B 44 20              1516         .db     0x44, 0x20
+   195D 42 20              1517         .db     0x42, 0x20
+   195F 42 20              1518         .db     0x42, 0x20
+   1961 37 04              1519         .db     0x37, 0x04
+   1963 35 20              1520         .db     0x35, 0x20
+   1965 2E 04              1521         .db     0x2E, 0x04
+   1967 2E 04              1522         .db     0x2E, 0x04
+   1969 2D 20              1523         .db     0x2D, 0x20
+   196B 23 24              1524         .db     0x23, 0x24
+   196D 21 20              1525         .db     0x21, 0x20
+   196F 17 24              1526         .db     0x17, 0x24
+   1971 13 00              1527         .db     0x13, 0x00
+   1973 11 24              1528         .db     0x11, 0x24
+   1975 10 30              1529         .db     0x10, 0x30
+   1977 07 34              1530         .db     0x07, 0x34
+   1979 06 30              1531         .db     0x06, 0x30
+   197B 05 30              1532         .db     0x05, 0x30
+   197D FF FF              1533         .db     0xFF, 0xFF
+                           1534 ;
+   197F                    1535 ATABLE_B3:
+   197F A9 20              1536         .db     0xA9, 0x20
+   1981 A3 20              1537         .db     0xA3, 0x20
+   1983 A2 20              1538         .db     0xA2, 0x20
+   1985 A1 20              1539         .db     0xA1, 0x20
+   1987 A0 20              1540         .db     0xA0, 0x20
+   1989 A0 20              1541         .db     0xA0, 0x20
+   198B 9F 20              1542         .db     0x9F, 0x20
+   198D 9F 20              1543         .db     0x9F, 0x20
+   198F 9E 20              1544         .db     0x9E, 0x20
+   1991 9D 24              1545         .db     0x9D, 0x24
+   1993 9D 24              1546         .db     0x9D, 0x24
+   1995 9B 20              1547         .db     0x9B, 0x20
+   1997 9A 24              1548         .db     0x9A, 0x24
+   1999 99 20              1549         .db     0x99, 0x20
+   199B 98 20              1550         .db     0x98, 0x20
+   199D 97 24              1551         .db     0x97, 0x24
+   199F 97 24              1552         .db     0x97, 0x24
+   19A1 95 20              1553         .db     0x95, 0x20
+   19A3 95 20              1554         .db     0x95, 0x20
+   19A5 94 00              1555         .db     0x94, 0x00
+   19A7 94 00              1556         .db     0x94, 0x00
+   19A9 93 20              1557         .db     0x93, 0x20
+   19AB 92 00              1558         .db     0x92, 0x00
+   19AD 92 00              1559         .db     0x92, 0x00
+   19AF 91 20              1560         .db     0x91, 0x20
+   19B1 90 20              1561         .db     0x90, 0x20
+   19B3 90 20              1562         .db     0x90, 0x20
+   19B5 8F 20              1563         .db     0x8F, 0x20
+   19B7 8D 20              1564         .db     0x8D, 0x20
+   19B9 8D 20              1565         .db     0x8D, 0x20
+   19BB 81 00              1566         .db     0x81, 0x00
+   19BD 7F 20              1567         .db     0x7F, 0x20
+   19BF 79 00              1568         .db     0x79, 0x00
+   19C1 79 00              1569         .db     0x79, 0x00
+   19C3 78 20              1570         .db     0x78, 0x20
+   19C5 76 20              1571         .db     0x76, 0x20
+   19C7 6B 00              1572         .db     0x6B, 0x00
+   19C9 69 20              1573         .db     0x69, 0x20
+   19CB 5E 00              1574         .db     0x5E, 0x00
+   19CD 5C 20              1575         .db     0x5C, 0x20
+   19CF 5B 30              1576         .db     0x5B, 0x30
+   19D1 52 10              1577         .db     0x52, 0x10
+   19D3 51 30              1578         .db     0x51, 0x30
+   19D5 50 30              1579         .db     0x50, 0x30
+   19D7 50 30              1580         .db     0x50, 0x30
+   19D9 4F 20              1581         .db     0x4F, 0x20
+   19DB 4E 20              1582         .db     0x4E, 0x20
+   19DD 4E 20              1583         .db     0x4E, 0x20
+   19DF 4D 20              1584         .db     0x4D, 0x20
+   19E1 46 A0              1585         .db     0x46, 0xA0
+   19E3 45 A0              1586         .db     0x45, 0xA0
+   19E5 3D A0              1587         .db     0x3D, 0xA0
+   19E7 3D A0              1588         .db     0x3D, 0xA0
+   19E9 39 20              1589         .db     0x39, 0x20
+   19EB 2A 00              1590         .db     0x2A, 0x00
+   19ED 28 20              1591         .db     0x28, 0x20
+   19EF 1E 00              1592         .db     0x1E, 0x00
+   19F1 1C 22              1593         .db     0x1C, 0x22
+   19F3 1C 22              1594         .db     0x1C, 0x22
+   19F5 1B 20              1595         .db     0x1B, 0x20
+   19F7 1A 22              1596         .db     0x1A, 0x22
+   19F9 19 20              1597         .db     0x19, 0x20
+   19FB 18 22              1598         .db     0x18, 0x22
+   19FD 18 22              1599         .db     0x18, 0x22
+   19FF 16 20              1600         .db     0x16, 0x20
+   1A01 15 22              1601         .db     0x15, 0x22
+   1A03 15 22              1602         .db     0x15, 0x22
+   1A05 14 A0              1603         .db     0x14, 0xA0
+   1A07 13 A2              1604         .db     0x13, 0xA2
+   1A09 11 A0              1605         .db     0x11, 0xA0
+   1A0B FF FF              1606         .db     0xFF, 0xFF
+                           1607 ;
+                           1608 ;       Alternate animation tables (only referenced by ALTINIT, which is never called)
+                           1609 ;
+   1A0D                    1610 ATABLE2_B1:
+   1A0D EF A2              1611         .db     0xEF, 0xA2
+   1A0F EE A0              1612         .db     0xEE, 0xA0
+   1A11 E8 A2              1613         .db     0xE8, 0xA2
+   1A13 E7 A0              1614         .db     0xE7, 0xA0
+   1A15 E6 A2              1615         .db     0xE6, 0xA2
+   1A17 E5 A0              1616         .db     0xE5, 0xA0
+   1A19 E4 A2              1617         .db     0xE4, 0xA2
+   1A1B E3 A0              1618         .db     0xE3, 0xA0
+   1A1D E2 A2              1619         .db     0xE2, 0xA2
+   1A1F E1 A0              1620         .db     0xE1, 0xA0
+   1A21 D7 80              1621         .db     0xD7, 0x80
+   1A23 D6 A0              1622         .db     0xD6, 0xA0
+   1A25 C9 A2              1623         .db     0xC9, 0xA2
+   1A27 B4 A0              1624         .db     0xB4, 0xA0
+   1A29 9C 80              1625         .db     0x9C, 0x80
+   1A2B 9B A0              1626         .db     0x9B, 0xA0
+   1A2D 9A 80              1627         .db     0x9A, 0x80
+   1A2F 99 A0              1628         .db     0x99, 0xA0
+   1A31 82 A4              1629         .db     0x82, 0xA4
+   1A33 81 A0              1630         .db     0x81, 0xA0
+   1A35 7D A4              1631         .db     0x7D, 0xA4
+   1A37 7C A0              1632         .db     0x7C, 0xA0
+   1A39 7B A4              1633         .db     0x7B, 0xA4
+   1A3B 7A A0              1634         .db     0x7A, 0xA0
+   1A3D 79 A4              1635         .db     0x79, 0xA4
+   1A3F 78 A0              1636         .db     0x78, 0xA0
+   1A41 73 80              1637         .db     0x73, 0x80
+   1A43 72 A0              1638         .db     0x72, 0xA0
+   1A45 54 A2              1639         .db     0x54, 0xA2
+   1A47 53 A0              1640         .db     0x53, 0xA0
+   1A49 52 A2              1641         .db     0x52, 0xA2
+   1A4B 51 A0              1642         .db     0x51, 0xA0
+   1A4D 50 A2              1643         .db     0x50, 0xA2
+   1A4F 4F A0              1644         .db     0x4F, 0xA0
+   1A51 4E A2              1645         .db     0x4E, 0xA2
+   1A53 4D A0              1646         .db     0x4D, 0xA0
+   1A55 4A 80              1647         .db     0x4A, 0x80
+   1A57 49 A0              1648         .db     0x49, 0xA0
+   1A59 2F A4              1649         .db     0x2F, 0xA4
+   1A5B 2E A0              1650         .db     0x2E, 0xA0
+   1A5D 2D 80              1651         .db     0x2D, 0x80
+   1A5F 2C A0              1652         .db     0x2C, 0xA0
+   1A61 FF FF              1653         .db     0xFF, 0xFF
+   1A63                    1654 ATABLE2_B2:
+   1A63 E3 34              1655         .db     0xE3, 0x34
+   1A65 E2 30              1656         .db     0xE2, 0x30
+   1A67 E1 34              1657         .db     0xE1, 0x34
+   1A69 E0 30              1658         .db     0xE0, 0x30
+   1A6B DE 34              1659         .db     0xDE, 0x34
+   1A6D DD 30              1660         .db     0xDD, 0x30
+   1A6F D5 10              1661         .db     0xD5, 0x10
+   1A71 D2 30              1662         .db     0xD2, 0x30
+   1A73 B8 32              1663         .db     0xB8, 0x32
+   1A75 B7 30              1664         .db     0xB7, 0x30
+   1A77 B5 10              1665         .db     0xB5, 0x10
+   1A79 B2 30              1666         .db     0xB2, 0x30
+   1A7B A5 32              1667         .db     0xA5, 0x32
+   1A7D A4 30              1668         .db     0xA4, 0x30
+   1A7F 87 10              1669         .db     0x87, 0x10
+   1A81 84 30              1670         .db     0x84, 0x30
+   1A83 7A 32              1671         .db     0x7A, 0x32
+   1A85 79 30              1672         .db     0x79, 0x30
+   1A87 65 10              1673         .db     0x65, 0x10
+   1A89 62 30              1674         .db     0x62, 0x30
+   1A8B 3D 10              1675         .db     0x3D, 0x10
+   1A8D 3A 30              1676         .db     0x3A, 0x30
+   1A8F 21 10              1677         .db     0x21, 0x10
+   1A91 1E 30              1678         .db     0x1E, 0x30
+   1A93 FF FF              1679         .db     0xFF, 0xFF
+   1A95                    1680 ATABLE2_B5:
+   1A95 D1 30              1681         .db     0xD1, 0x30
+   1A97 CF 34              1682         .db     0xCF, 0x34
+   1A99 CE 30              1683         .db     0xCE, 0x30
+   1A9B CD 34              1684         .db     0xCD, 0x34
+   1A9D CC 30              1685         .db     0xCC, 0x30
+   1A9F CA 34              1686         .db     0xCA, 0x34
+   1AA1 C9 30              1687         .db     0xC9, 0x30
+   1AA3 C8 22              1688         .db     0xC8, 0x22
+   1AA5 C7 30              1689         .db     0xC7, 0x30
+   1AA7 C5 34              1690         .db     0xC5, 0x34
+   1AA9 C4 30              1691         .db     0xC4, 0x30
+   1AAB C3 34              1692         .db     0xC3, 0x34
+   1AAD C2 30              1693         .db     0xC2, 0x30
+   1AAF C1 34              1694         .db     0xC1, 0x34
+   1AB1 C0 30              1695         .db     0xC0, 0x30
+   1AB3 BF 14              1696         .db     0xBF, 0x14
+   1AB5 BE 10              1697         .db     0xBE, 0x10
+   1AB7 BD 34              1698         .db     0xBD, 0x34
+   1AB9 BC 14              1699         .db     0xBC, 0x14
+   1ABB BB 34              1700         .db     0xBB, 0x34
+   1ABD 9F 14              1701         .db     0x9F, 0x14
+   1ABF 9E 34              1702         .db     0x9E, 0x34
+   1AC1 6C 24              1703         .db     0x6C, 0x24
+   1AC3 61 04              1704         .db     0x61, 0x04
+   1AC5 60 24              1705         .db     0x60, 0x24
+   1AC7 59 04              1706         .db     0x59, 0x04
+   1AC9 58 24              1707         .db     0x58, 0x24
+   1ACB 49 04              1708         .db     0x49, 0x04
+   1ACD 48 34              1709         .db     0x48, 0x34
+   1ACF 35 30              1710         .db     0x35, 0x30
+   1AD1 2B 10              1711         .db     0x2B, 0x10
+   1AD3 2A 30              1712         .db     0x2A, 0x30
+   1AD5 15 10              1713         .db     0x15, 0x10
+   1AD7 14 30              1714         .db     0x14, 0x30
+   1AD9 FF FF              1715         .db     0xFF, 0xFF
+   1ADB                    1716 ATABLE2_B4:
+   1ADB 94 14              1717         .db     0x94, 0x14
+   1ADD 92 34              1718         .db     0x92, 0x34
+   1ADF 5E 14              1719         .db     0x5E, 0x14
+   1AE1 5C 34              1720         .db     0x5C, 0x34
+   1AE3 33 14              1721         .db     0x33, 0x14
+   1AE5 32 34              1722         .db     0x32, 0x34
+   1AE7 02 14              1723         .db     0x02, 0x14
+   1AE9 01 34              1724         .db     0x01, 0x34
+   1AEB FF FF              1725         .db     0xFF, 0xFF
+   1AED                    1726 ATABLE2_B3:
+   1AED 8F 14              1727         .db     0x8F, 0x14
+   1AEF 8D 34              1728         .db     0x8D, 0x34
+   1AF1 89 30              1729         .db     0x89, 0x30
+   1AF3 78 10              1730         .db     0x78, 0x10
+   1AF5 76 30              1731         .db     0x76, 0x30
+   1AF7 64 32              1732         .db     0x64, 0x32
+   1AF9 63 30              1733         .db     0x63, 0x30
+   1AFB 61 32              1734         .db     0x61, 0x32
+   1AFD 60 30              1735         .db     0x60, 0x30
+   1AFF 5B 00              1736         .db     0x5B, 0x00
+   1B01 59 20              1737         .db     0x59, 0x20
+   1B03 58 00              1738         .db     0x58, 0x00
+   1B05 56 20              1739         .db     0x56, 0x20
+   1B07 52 22              1740         .db     0x52, 0x22
+   1B09 51 20              1741         .db     0x51, 0x20
+   1B0B 50 22              1742         .db     0x50, 0x22
+   1B0D 4F 20              1743         .db     0x4F, 0x20
+   1B0F 4E 22              1744         .db     0x4E, 0x22
+   1B11 4D 20              1745         .db     0x4D, 0x20
+   1B13 4C 22              1746         .db     0x4C, 0x22
+   1B15 4B 20              1747         .db     0x4B, 0x20
+   1B17 3D 00              1748         .db     0x3D, 0x00
+   1B19 3C 30              1749         .db     0x3C, 0x30
+   1B1B 29 34              1750         .db     0x29, 0x34
+   1B1D 28 30              1751         .db     0x28, 0x30
+   1B1F 25 34              1752         .db     0x25, 0x34
+   1B21 24 30              1753         .db     0x24, 0x30
+   1B23 23 34              1754         .db     0x23, 0x34
+   1B25 22 30              1755         .db     0x22, 0x30
+   1B27 21 34              1756         .db     0x21, 0x34
+   1B29 20 30              1757         .db     0x20, 0x30
+   1B2B 1E 34              1758         .db     0x1E, 0x34
+   1B2D 1D 30              1759         .db     0x1D, 0x30
+   1B2F 1C 10              1760         .db     0x1C, 0x10
+   1B31 1B 14              1761         .db     0x1B, 0x14
+   1B33 1A 10              1762         .db     0x1A, 0x10
+   1B35 19 30              1763         .db     0x19, 0x30
+   1B37 18 24              1764         .db     0x18, 0x24
+   1B39 16 34              1765         .db     0x16, 0x34
+   1B3B FF FF              1766         .db     0xFF, 0xFF
+                           1767 ;
+                           1768 ;       Housekeeping during the show (every 1ms tick)
+                           1769 ;
+   1B3D                    1770 PLAYCHK:
+   1B3D AD 05 02      [ 4] 1771         lda     U18_edge_detect_control_DI_pos          ; 6532 interrupt flags: bit 7 = timer
+   1B40 30 03         [ 4] 1772         bmi     PLAYTICK                                ; polled-timer leftover, see notes
+   1B42 4C F3 11      [ 3] 1773         jmp     PLAYLOOP
+                           1774 ;
+   1B45                    1775 PLAYTICK:
+   1B45 20 8A 11      [ 6] 1776         jsr     BTNSCAN                                 ; read and debounce buttons
+   1B48 A5 64         [ 3] 1777         lda     BTN_PUSHED
+   1B4A C9 01         [ 2] 1778         cmp     #0x01                                   ; CHEER?
+   1B4C F0 04         [ 4] 1779         beq     L1B52
+   1B4E C9 02         [ 2] 1780         cmp     #0x02                                   ; B'DAY?
+   1B50 D0 06         [ 4] 1781         bne     L1B58
+   1B52                    1782 L1B52:
+   1B52 4D 02 02      [ 4] 1783         eor     U18_PORTB                               ; toggle its light
+   1B55 8D 02 02      [ 4] 1784         sta     U18_PORTB
+   1B58                    1785 L1B58:
+   1B58 A9 00         [ 2] 1786         lda     #0x00                                   ; clear the button pushes
+   1B5A 85 64         [ 3] 1787         sta     BTN_PUSHED
+   1B5C AD 02 03      [ 4] 1788         lda     transport_periph$ddr_reg_b
+   1B5F 4A            [ 2] 1789         lsr     a                                       ; carrier (PB0)?
+   1B60 90 04         [ 4] 1790         bcc     L1B66
+   1B62 A9 64         [ 2] 1791         lda     #0x64                                   ; 100 msec
+   1B64 85 5A         [ 3] 1792         sta     TIMER_1MS_A                             ; carrier: restart the timeout
+   1B66                    1793 L1B66:
+   1B66 A5 5A         [ 3] 1794         lda     TIMER_1MS_A
+   1B68 D0 0F         [ 4] 1795         bne     BLINK5B                                 ; carrier lost for 100 msec?
+   1B6A A5 50         [ 3] 1796         lda     BDAY_MODE                               ; in a B'DAY segment?
+   1B6C F0 05         [ 4] 1797         beq     ENDSEG
+   1B6E A9 80         [ 2] 1798         lda     #0x80
+   1B70 8D 02 02      [ 4] 1799         sta     U18_PORTB                               ; PROG light only
+   1B73                    1800 ENDSEG:
+   1B73 20 B9 1E      [ 6] 1801         jsr     INITBRDS                                ; End of segment: init boards
+   1B76 4C 27 11      [ 3] 1802         jmp     WAITDATA                                ; wait for the next segment
+                           1803 ;
+                           1804 ;       Flash board 5B bits 1-5: 0.6s on / 0.6s off
+                           1805 ;
+   1B79                    1806 BLINK5B:
+   1B79 A5 54         [ 3] 1807         lda     BLINK_5B
+   1B7B 29 3E         [ 2] 1808         and     #0x3E                                   ; bits to flash
+   1B7D 85 59         [ 3] 1809         sta     SOL_MASK
+   1B7F D0 04         [ 4] 1810         bne     L1B85
+   1B81                    1811 L1B81:
+   1B81 A9 0C         [ 2] 1812         lda     #0x0C                                   ; 1.2 sec period
+   1B83 85 5F         [ 3] 1813         sta     TIMER_100MS_B
+   1B85                    1814 L1B85:
+   1B85 A5 5F         [ 3] 1815         lda     TIMER_100MS_B
+   1B87 C9 07         [ 2] 1816         cmp     #0x07
+   1B89 B0 08         [ 4] 1817         bcs     L1B93                                   ; first 0.6 sec: on
+   1B8B C9 00         [ 2] 1818         cmp     #0x00
+   1B8D F0 F2         [ 4] 1819         beq     L1B81                                   ; end of period: restart
+   1B8F A9 00         [ 2] 1820         lda     #0x00
+   1B91 85 59         [ 3] 1821         sta     SOL_MASK                                ; last 0.6 sec: off
+   1B93                    1822 L1B93:
+   1B93 A5 92         [ 3] 1823         lda     board_5_periph$ddr_reg_b
+   1B95 29 C1         [ 2] 1824         and     #0xC1                                   ; keep bits 0, 6 and 7
+   1B97 05 59         [ 3] 1825         ora     SOL_MASK
+   1B99 85 92         [ 3] 1826         sta     board_5_periph$ddr_reg_b                ; output to board 5B
+   1B9B 4C F3 11      [ 3] 1827         jmp     PLAYLOOP
+                           1828 ;
+                           1829 ;       Audio modes (not called in this version)
+                           1830 ;       X = audio CRA, Y = audio CRB, A = boards 1-6 port B, stacked = boards 1-6 CRB
+                           1831 ;
+   1B9E                    1832 AUDIO_SHOW:
+   1B9E A9 34         [ 2] 1833         lda     #0x34                                   ; boards 1-6 CB2 low
+   1BA0 48            [ 3] 1834         pha
+   1BA1 A9 40         [ 2] 1835         lda     #0x40                                   ; boards 1-6 PB6 on
+   1BA3 A0 34         [ 2] 1836         ldy     #0x34                                   ; CB2 low - Enable Tape Audio
+   1BA5 A2 3C         [ 2] 1837         ldx     #0x3C                                   ; CA2 high - Disable BG Audio
+   1BA7 D0 14         [ 4] 1838         bne     AUDIO_SET
+   1BA9                    1839 AUDIO_IDLE:
+   1BA9 A9 34         [ 2] 1840         lda     #0x34                                   ; boards 1-6 CB2 low
+   1BAB 48            [ 3] 1841         pha
+   1BAC A9 00         [ 2] 1842         lda     #0x00                                   ; boards 1-6 port B off
+   1BAE A0 3C         [ 2] 1843         ldy     #0x3C                                   ; CB2 high - Disable Tape Audio
+   1BB0 A2 34         [ 2] 1844         ldx     #0x34                                   ; CA2 low - Enable BG Audio
+   1BB2 D0 09         [ 4] 1845         bne     AUDIO_SET
+   1BB4                    1846 AUDIO_OFF:
+   1BB4 A9 3C         [ 2] 1847         lda     #0x3C                                   ; boards 1-6 CB2 high
+   1BB6 48            [ 3] 1848         pha
+   1BB7 A9 00         [ 2] 1849         lda     #0x00                                   ; boards 1-6 port B off
+   1BB9 A0 3C         [ 2] 1850         ldy     #0x3C                                   ; CB2 high - Disable Tape Audio
+   1BBB A2 3C         [ 2] 1851         ldx     #0x3C                                   ; CA2 high - Disable BG Audio
+   1BBD                    1852 AUDIO_SET:
+   1BBD 8E 81 03      [ 4] 1853         stx     audio_control_reg_a
+   1BC0 8C 83 03      [ 4] 1854         sty     audio_control_reg_b
+   1BC3 A2 00         [ 2] 1855         ldx     #0x00
+   1BC5 20 CF 1B      [ 6] 1856         jsr     SETBRDB                                 ; boards 1-6 port B = A
+   1BC8 68            [ 4] 1857         pla
+   1BC9 A2 01         [ 2] 1858         ldx     #0x01
+   1BCB 20 CF 1B      [ 6] 1859         jsr     SETBRDB                                 ; boards 1-6 control B = stacked value
+   1BCE 60            [ 6] 1860         rts
+                           1861 ;
+   1BCF                    1862 SETBRDB:
+   1BCF 95 82         [ 4] 1863         sta     board_1_periph$ddr_reg_b,x
+   1BD1 E8            [ 2] 1864         inx
+   1BD2 E8            [ 2] 1865         inx
+   1BD3 E8            [ 2] 1866         inx
+   1BD4 E8            [ 2] 1867         inx
+   1BD5 E0 17         [ 2] 1868         cpx     #0x17                                   ; boards 1-6
+   1BD7 90 F6         [ 4] 1869         bcc     SETBRDB
+   1BD9 60            [ 6] 1870         rts
+                           1871 ;
+                           1872 ;       Like PROCCMD, but if the letter is not found, try the row for channel 0x2C (board 3B)
+                           1873 ;
+   1BDA                    1874 CHNL_34:
+   1BDA 20 8C 12      [ 6] 1875         jsr     PROCCMD
+   1BDD 90 01         [ 4] 1876         bcc     L1BE0
+   1BDF 60            [ 6] 1877         rts
+                           1878 ;
+   1BE0                    1879 L1BE0:
+   1BE0 A9 2C         [ 2] 1880         lda     #0x2C
+   1BE2 4C 8E 12      [ 3] 1881         jmp     PROCCMDA
+                           1882 ;
+                           1883 ;       Like PROCCMD, but if the letter is not found, try the row for channel 0x2E (board 4B)
+                           1884 ;
+   1BE5                    1885 CHNL_3C:
+   1BE5 20 8C 12      [ 6] 1886         jsr     PROCCMD
+   1BE8 90 01         [ 4] 1887         bcc     L1BEB
+   1BEA 60            [ 6] 1888         rts
+                           1889 ;
+   1BEB                    1890 L1BEB:
+   1BEB A9 2E         [ 2] 1891         lda     #0x2E
+   1BED 4C 8E 12      [ 3] 1892         jmp     PROCCMDA
+                           1893 ;
+                           1894 ;       Like PROCCMD, but if the letter is not found, try the row for channel 0x40 (board 2B)
+                           1895 ;
+   1BF0                    1896 CHNL_36:
+   1BF0 20 8C 12      [ 6] 1897         jsr     PROCCMD
+   1BF3 90 01         [ 4] 1898         bcc     L1BF6
+   1BF5 60            [ 6] 1899         rts
+                           1900 ;
+   1BF6                    1901 L1BF6:
+   1BF6 A9 40         [ 2] 1902         lda     #0x40
+   1BF8 4C 8E 12      [ 3] 1903         jmp     PROCCMDA
+                           1904 ;
+                           1905 ;       Channel 0x3E/0x3F: board 1B, and letter 'A' also drives board 3B/4B bit 5
+                           1906 ;
+   1BFB                    1907 CHNL_3E:
+   1BFB 20 8C 12      [ 6] 1908         jsr     PROCCMD                                 ; Channel 0x3E/0x3F: board 1B
+   1BFE A5 69         [ 3] 1909         lda     TAPE_BYTE
+   1C00 C9 41         [ 2] 1910         cmp     #'A                                     ; letter 'A'?
+   1C02 F0 01         [ 4] 1911         beq     L1C05
+   1C04 60            [ 6] 1912         rts
+                           1913 ;
+   1C05                    1914 L1C05:
+   1C05 A5 68         [ 3] 1915         lda     CURR_CHANNEL
+   1C07 C9 3F         [ 2] 1916         cmp     #0x3F                                   ; on?
+   1C09 F0 0D         [ 4] 1917         beq     L1C18
+   1C0B A5 8A         [ 3] 1918         lda     board_3_periph$ddr_reg_b                ; 'A' off: clear bit 5 of boards 3B and 4B
+   1C0D 29 DF         [ 2] 1919         and     #0xDF
+   1C0F 85 8A         [ 3] 1920         sta     board_3_periph$ddr_reg_b
+   1C11 A5 8E         [ 3] 1921         lda     board_4_periph$ddr_reg_b
+   1C13 29 DF         [ 2] 1922         and     #0xDF
+   1C15 85 8E         [ 3] 1923         sta     board_4_periph$ddr_reg_b
+   1C17 60            [ 6] 1924         rts
+                           1925 ;
+   1C18                    1926 L1C18:
+   1C18 A5 8A         [ 3] 1927         lda     board_3_periph$ddr_reg_b                ; 'A' on: set bit 5 of boards 3B and 4B
+   1C1A 09 20         [ 2] 1928         ora     #0x20
+   1C1C 85 8A         [ 3] 1929         sta     board_3_periph$ddr_reg_b
+   1C1E A5 8E         [ 3] 1930         lda     board_4_periph$ddr_reg_b
+   1C20 09 20         [ 2] 1931         ora     #0x20
+   1C22 85 8E         [ 3] 1932         sta     board_4_periph$ddr_reg_b
+   1C24 60            [ 6] 1933         rts
+                           1934 ;
+                           1935 ;       Channel 0x38 'X'/'Y': force / restore board 6A bits 0-1 (disabled by the rts below)
+                           1936 ;
+   1C25                    1937 CHNL_38XY:
+   1C25 A5 68         [ 3] 1938         lda     CURR_CHANNEL
+   1C27 C9 38         [ 2] 1939         cmp     #0x38                                   ; channel 0x38 (off)?
+   1C29 F0 0B         [ 4] 1940         beq     L1C36
+   1C2B A5 69         [ 3] 1941         lda     TAPE_BYTE
+   1C2D 60            [ 6] 1942         rts                                             ; returns here - the 'X'/'Y' code below is unreachable
+                           1943 ;
+   1C2E C9 58         [ 2] 1944         cmp     #'X                                     ; 'X'?
+   1C30 F0 05         [ 4] 1945         beq     CMD_X
+   1C32 C9 59         [ 2] 1946         cmp     #'Y                                     ; 'Y'?
+   1C34 F0 12         [ 4] 1947         beq     CMD_Y
+   1C36                    1948 L1C36:
+   1C36 60            [ 6] 1949         rts
+                           1950 ;
+   1C37                    1951 CMD_X:
+   1C37 A5 94         [ 3] 1952         lda     board_6_periph$ddr_reg_a                ; board 6A bits 0-1
+   1C39 29 03         [ 2] 1953         and     #0x03
+   1C3B C9 03         [ 2] 1954         cmp     #0x03
+   1C3D F0 F7         [ 4] 1955         beq     L1C36                                   ; already both on?
+   1C3F 85 6E         [ 3] 1956         sta     SAVE_6A                                 ; save them
+   1C41 A5 94         [ 3] 1957         lda     board_6_periph$ddr_reg_a
+   1C43 09 03         [ 2] 1958         ora     #0x03                                   ; and turn both on
+   1C45 85 94         [ 3] 1959         sta     board_6_periph$ddr_reg_a
+   1C47 60            [ 6] 1960         rts
+                           1961 ;
+   1C48                    1962 CMD_Y:
+   1C48 A5 94         [ 3] 1963         lda     board_6_periph$ddr_reg_a
+   1C4A 09 03         [ 2] 1964         ora     #0x03                                   ; restore board 6A bits 0-1
+   1C4C 25 6E         [ 3] 1965         and     SAVE_6A
+   1C4E 85 94         [ 3] 1966         sta     board_6_periph$ddr_reg_a
+   1C50 60            [ 6] 1967         rts
+                           1968 ;
+                           1969 ;       Jump Table - process command letters, by channel
+                           1970 ;
+   1C51                    1971 CHNLTBL:
+   1C51 D0 12              1972         .dw     CHNL_22                                 ; 0x22-23 extended codes: boards 7/8 lights, board 5B bit 0
+   1C53 F8 12              1973         .dw     CHNL_24                                 ; 0x24-25 control letters 'L','V','I','R','C','B','E','W' (see CHNL_24)
+   1C55 6F 1C              1974         .dw     IGNORE                                  ; 0x26-27 ignored
+   1C57 6F 1C              1975         .dw     IGNORE                                  ; 0x28-29 (row used as board 6B fallback)
+   1C59 ED 12              1976         .dw     CHNL_2A                                 ; 0x2A-2B board 6B, else row 0x30 (board 5B flash)
+   1C5B 6F 1C              1977         .dw     IGNORE                                  ; 0x2C-2D (row used as board 3B fallback)
+   1C5D 6F 1C              1978         .dw     IGNORE                                  ; 0x2E-2F (row used as board 4B fallback)
+   1C5F 6F 1C              1979         .dw     IGNORE                                  ; 0x30-31 (row used as board 5B flash fallback)
+   1C61 8C 12              1980         .dw     PROCCMD                                 ; 0x32-33 board 1A
+   1C63 DA 1B              1981         .dw     CHNL_34                                 ; 0x34-35 board 3A, else row 0x2C (board 3B)
+   1C65 F0 1B              1982         .dw     CHNL_36                                 ; 0x36-37 board 2A, else row 0x40 (board 2B)
+   1C67 96 14              1983         .dw     CHNL_38                                 ; 0x38-39 board 6A ('Z' = restart, see CHNL_38)
+   1C69 C5 12              1984         .dw     CHNL_3A                                 ; 0x3A-3B board 5A, else row 0x28 (board 6B)
+   1C6B E5 1B              1985         .dw     CHNL_3C                                 ; 0x3C-3D board 4A, else row 0x2E (board 4B)
+   1C6D FB 1B              1986         .dw     CHNL_3E                                 ; 0x3E-3F board 1B; letter 'A' also drives board 3B/4B bit 5
+   1C6F                    1987 IGNORE:
+   1C6F 60            [ 6] 1988         rts
+                           1989 ;
+                           1990 ;       Memory address codes
+                           1991 ;
+   1C70                    1992 PORTTBL:
+   1C70 94                 1993         .db     0x94                                    ; 0x26 - board 6A
+   1C71 96                 1994         .db     0x96                                    ; 0x28 - board 6B
+   1C72 96                 1995         .db     0x96                                    ; 0x2A - board 6B
+   1C73 8A                 1996         .db     0x8A                                    ; 0x2C - board 3B
+   1C74 8E                 1997         .db     0x8E                                    ; 0x2E - board 4B
+   1C75 54                 1998         .db     0x54                                    ; 0x30 - board 5B via BLINK_5B
+   1C76 80                 1999         .db     0x80                                    ; 0x32 - board 1A
+   1C77 88                 2000         .db     0x88                                    ; 0x34 - board 3A
+   1C78 84                 2001         .db     0x84                                    ; 0x36 - board 2A
+   1C79 94                 2002         .db     0x94                                    ; 0x38 - board 6A
+   1C7A 90                 2003         .db     0x90                                    ; 0x3A - board 5A
+   1C7B 8C                 2004         .db     0x8C                                    ; 0x3C - board 4A
+   1C7C 82                 2005         .db     0x82                                    ; 0x3E - board 1B
+   1C7D 86                 2006         .db     0x86                                    ; 0x40 - board 2B
+   1C7E 00                 2007         .db     0x00                                    ; 0x42
+   1C7F 00                 2008         .db     0x00                                    ; 0x44
+                           2009 ;
+                           2010 ;       Extended codes for 0x22-0x23
+                           2011 ;
+   1C80                    2012 EXTTBL:
+   1C80 9C 01              2013         .db     0x9C, 0x01                              ; 0x40, board 8A
+   1C82 98 02              2014         .db     0x98, 0x02                              ; 0x41, board 7A
+   1C84 9C 08              2015         .db     0x9C, 0x08                              ; 0x42, board 8A
+   1C86 9C 04              2016         .db     0x9C, 0x04                              ; 0x43, board 8A
+   1C88 9C 10              2017         .db     0x9C, 0x10                              ; 0x44, board 8A
+   1C8A 98 04              2018         .db     0x98, 0x04                              ; 0x45, board 7A
+   1C8C 98 08              2019         .db     0x98, 0x08                              ; 0x46, board 7A
+   1C8E 9A 20              2020         .db     0x9A, 0x20                              ; 0x47, board 7B
+   1C90 9A 40              2021         .db     0x9A, 0x40                              ; 0x48, board 7B
+   1C92 9C 20              2022         .db     0x9C, 0x20                              ; 0x49, board 8A
+   1C94 9C 40              2023         .db     0x9C, 0x40                              ; 0x4A, board 8A
+   1C96 9C 80              2024         .db     0x9C, 0x80                              ; 0x4B, board 8A
+   1C98 9A 01              2025         .db     0x9A, 0x01                              ; 0x4C, board 7B
+   1C9A 9A 08              2026         .db     0x9A, 0x08                              ; 0x4D, board 7B
+   1C9C 9A 10              2027         .db     0x9A, 0x10                              ; 0x4E, board 7B
+   1C9E 98 40              2028         .db     0x98, 0x40                              ; 0x4F, board 7A
+   1CA0 98 80              2029         .db     0x98, 0x80                              ; 0x50, board 7A
+   1CA2 9A 02              2030         .db     0x9A, 0x02                              ; 0x51, board 7B
+   1CA4 9A 04              2031         .db     0x9A, 0x04                              ; 0x52, board 7B
+   1CA6 98 10              2032         .db     0x98, 0x10                              ; 0x53, board 7A
+   1CA8 98 20              2033         .db     0x98, 0x20                              ; 0x54, board 7A
+   1CAA 9C 02              2034         .db     0x9C, 0x02                              ; 0x55, board 8A
+   1CAC 9E 01              2035         .db     0x9E, 0x01                              ; 0x56, board 8B
+   1CAE 9E 08              2036         .db     0x9E, 0x08                              ; 0x57, board 8B
+   1CB0 9E 02              2037         .db     0x9E, 0x02                              ; 0x58, board 8B
+   1CB2 98 01              2038         .db     0x98, 0x01                              ; 0x59, board 7A
+   1CB4 00 80              2039         .db     0x00, 0x80                              ; 0x5A
+   1CB6 9E 04              2040         .db     0x9E, 0x04                              ; 0x5B, board 8B
+   1CB8 9E 10              2041         .db     0x9E, 0x10                              ; 0x5C, board 8B
+   1CBA 9E 20              2042         .db     0x9E, 0x20                              ; 0x5D, board 8B
+   1CBC 9E 40              2043         .db     0x9E, 0x40                              ; 0x5E, board 8B
+   1CBE 92 01              2044         .db     0x92, 0x01                              ; 0x5F, board 5B
+   1CC0 00 00              2045         .db     0x00, 0x00                              ; 0x60
+                           2046 ;
+                           2047 ;       8 bytes per command, starting with 0x26, 0x28...
+                           2048 ;
+   1CC2                    2049 CMDTBL:
+   1CC2 00 00 48 41 4A 4C  2050         .db      0, 0,'H,'A,'J,'L,'I,'B, 0, 0, 0,0x5C,'W,'X, 0, 0 ; 0x26, 0x28
+        49 42 00 00 00 5C
+        57 58 00 00
+   1CD2 55 56 57 00 00 00  2051         .db     'U,'V,'W, 0, 0, 0, 0, 0,'G,'B,'E,'F,'J,'K, 0, 0 ; 0x2A, 0x2C
+        00 00 47 42 45 46
+        4A 4B 00 00
+   1CE2 47 42 43 45 46 4A  2052         .db     'G,'B,'C,'E,'F,'J, 0, 0, 0,'J,'I,'M,'K,'L, 0, 0 ; 0x2E, 0x30
+        00 00 00 4A 49 4D
+        4B 4C 00 00
+   1CF2 41 55 43 50 49 4E  2053         .db     'A,'U,'C,'P,'I,'N,'T,'V,'A,'D,'C,'V,'I,'N,'H,'T ; 0x32, 0x34
+        54 56 41 44 43 56
+        49 4E 48 54
+   1D02 41 48 47 50 49 4E  2054         .db     'A,'H,'G,'P,'I,'N,'T,'V, 0, 0,'O,'P,'Q,'R,'S,'T ; 0x36, 0x38
+        54 56 00 00 4F 50
+        51 52 53 54
+   1D12 41 44 43 50 46 4E  2055         .db     'A,'D,'C,'P,'F,'N,'K,'L,'A,'H,'L,'D,'I,'N,'T,'V ; 0x3A, 0x3C
+        4B 4C 41 48 4C 44
+        49 4E 54 56
+   1D22 41 44 43 50 49 42  2056         .db     'A,'D,'C,'P,'I,'B, 0, 0,'B,'C,'D,'E,'F,'J, 0, 0 ; 0x3E, 0x40
+        00 00 42 43 44 45
+        46 4A 00 00
+                           2057 ;
+                           2058 ;       Copyright / author string (not referenced)
+                           2059 ;
+   1D32                    2060 COPYRIGHT:
+   1D32 43 79 62 65 72 53  2061         .ascii  "CyberStar program by Dave Philipsen (c) 1992"
+        74 61 72 20 70 72
+        6F 67 72 61 6D 20
+        62 79 20 44 61 76
+        65 20 50 68 69 6C
+        69 70 73 65 6E 20
+        28 63 29 20 31 39
+        39 32
+                           2062 ;
+                           2063 ;       Test mode (DIAG pushed within 2s of power-on)
+                           2064 ;       SKIP = play tape data, NEXT = lamp test
+                           2065 ;
+   1D5E                    2066 TESTMODE:
+   1D5E A9 00         [ 2] 2067         lda     #0x00                                   ; no debounce in test mode
+   1D60 85 63         [ 3] 2068         sta     BTN_STATE
+   1D62 A9 50         [ 2] 2069         lda     #0x50                                   ; SKIP and DIAG lights
+   1D64 8D 02 02      [ 4] 2070         sta     U18_PORTB
+   1D67                    2071 TESTBLINK:
+   1D67 A9 03         [ 2] 2072         lda     #0x03                                   ; 0.3 secs
+   1D69 85 5E         [ 3] 2073         sta     TIMER_100MS_A
+   1D6B AD 02 02      [ 4] 2074         lda     U18_PORTB
+   1D6E 49 60         [ 2] 2075         eor     #0x60                                   ; blink NEXT and SKIP
+   1D70 8D 02 02      [ 4] 2076         sta     U18_PORTB
+   1D73                    2077 TESTBTN:
+   1D73 A9 00         [ 2] 2078         lda     #0x00                                   ; no debounce in test mode
+   1D75 85 63         [ 3] 2079         sta     BTN_STATE
+   1D77 20 8A 11      [ 6] 2080         jsr     BTNSCAN                                 ; read buttons
+   1D7A A5 64         [ 3] 2081         lda     BTN_PUSHED
+   1D7C 29 40         [ 2] 2082         and     #0x40                                   ; SKIP?
+   1D7E D0 10         [ 4] 2083         bne     TESTPLAY                                ; yes, play tape data
+   1D80 A5 64         [ 3] 2084         lda     BTN_PUSHED
+   1D82 29 20         [ 2] 2085         and     #0x20                                   ; NEXT?
+   1D84 F0 03         [ 4] 2086         beq     L1D89
+   1D86 4C 32 1E      [ 3] 2087         jmp     LAMPTEST                                ; yes, lamp test
+                           2088 ;
+   1D89                    2089 L1D89:
+   1D89 A5 5E         [ 3] 2090         lda     TIMER_100MS_A
+   1D8B D0 E6         [ 4] 2091         bne     TESTBTN
+   1D8D 4C 67 1D      [ 3] 2092         jmp     TESTBLINK
+                           2093 ;
+                           2094 ;       Test play: process tape data with the transport released (PROG = all off)
+                           2095 ;
+   1D90                    2096 TESTPLAY:
+   1D90 A9 01         [ 2] 2097         lda     #0x01                                   ; test play mode
+   1D92 85 71         [ 3] 2098         sta     TEST_MODE
+   1D94 A9 40         [ 2] 2099         lda     #0x40                                   ; SKIP light
+   1D96 8D 02 02      [ 4] 2100         sta     U18_PORTB
+   1D99 A9 00         [ 2] 2101         lda     #0x00
+   1D9B 8D 02 03      [ 4] 2102         sta     transport_periph$ddr_reg_b              ; release the transport lines
+   1D9E 20 B9 1E      [ 6] 2103         jsr     INITBRDS                                ; init boards
+   1DA1 A9 00         [ 2] 2104         lda     #0x00                                   ; boards 7/8 off
+   1DA3 85 98         [ 3] 2105         sta     board_7_periph$ddr_reg_a
+   1DA5 85 9A         [ 3] 2106         sta     board_7_periph$ddr_reg_b
+   1DA7 85 9C         [ 3] 2107         sta     board_8_periph$ddr_reg_a
+   1DA9 85 9E         [ 3] 2108         sta     board_8_periph$ddr_reg_b
+   1DAB A5 94         [ 3] 2109         lda     board_6_periph$ddr_reg_a
+   1DAD 09 82         [ 2] 2110         ora     #0x82                                   ; board 6A bits 1 and 7 on, bit 0 off
+   1DAF 29 FE         [ 2] 2111         and     #0xFE
+   1DB1 85 94         [ 3] 2112         sta     board_6_periph$ddr_reg_a
+   1DB3 85 6E         [ 3] 2113         sta     SAVE_6A                                 ; save it
+   1DB5 A9 01         [ 2] 2114         lda     #0x01                                   ; 1
+   1DB7 85 96         [ 3] 2115         sta     board_6_periph$ddr_reg_b                ; board 6B = 0x01
+   1DB9                    2116 TESTLOOP:
+   1DB9 AD 00 02      [ 4] 2117         lda     U18_PORTA
+   1DBC 29 80         [ 2] 2118         and     #0x80                                   ; PROG pushed?
+   1DBE D0 2B         [ 4] 2119         bne     TESTBYTE                                ; no, process tape data
+   1DC0 20 B9 1E      [ 6] 2120         jsr     INITBRDS                                ; yes, everything off
+   1DC3 A9 00         [ 2] 2121         lda     #0x00
+   1DC5 85 98         [ 3] 2122         sta     board_7_periph$ddr_reg_a
+   1DC7 85 9A         [ 3] 2123         sta     board_7_periph$ddr_reg_b
+   1DC9 85 9C         [ 3] 2124         sta     board_8_periph$ddr_reg_a
+   1DCB 85 9E         [ 3] 2125         sta     board_8_periph$ddr_reg_b
+   1DCD                    2126 L1DCD:
+   1DCD AD 00 02      [ 4] 2127         lda     U18_PORTA
+   1DD0 29 80         [ 2] 2128         and     #0x80                                   ; wait for release
+   1DD2 F0 F9         [ 4] 2129         beq     L1DCD
+   1DD4 A9 05         [ 2] 2130         lda     #0x05                                   ; 0.5 secs
+   1DD6 85 5E         [ 3] 2131         sta     TIMER_100MS_A
+   1DD8                    2132 L1DD8:
+   1DD8 AD 00 02      [ 4] 2133         lda     U18_PORTA
+   1DDB 29 80         [ 2] 2134         and     #0x80                                   ; released for 0.5 secs?
+   1DDD F0 EE         [ 4] 2135         beq     L1DCD
+   1DDF A5 5E         [ 3] 2136         lda     TIMER_100MS_A
+   1DE1 D0 F5         [ 4] 2137         bne     L1DD8
+   1DE3 A5 6E         [ 3] 2138         lda     SAVE_6A                                 ; restore board 6A
+   1DE5 85 94         [ 3] 2139         sta     board_6_periph$ddr_reg_a
+   1DE7 A9 01         [ 2] 2140         lda     #0x01
+   1DE9 85 96         [ 3] 2141         sta     board_6_periph$ddr_reg_b                ; and board 6B
+   1DEB                    2142 TESTBYTE:
+   1DEB AD 01 03      [ 4] 2143         lda     transport_control_reg_a                 ; Wait for Transport Byte
+   1DEE 0A            [ 2] 2144         asl     a
+   1DEF 90 C8         [ 4] 2145         bcc     TESTLOOP
+   1DF1 AD 00 03      [ 4] 2146         lda     transport_periph$ddr_reg_a              ; Read Transport Byte
+   1DF4 29 7F         [ 2] 2147         and     #0x7F                                   ; insure data is ASCII
+   1DF6 20 99 1F      [ 6] 2148         jsr     HOOK_BYTE                               ; expansion hook (just rts)
+   1DF9 85 69         [ 3] 2149         sta     TAPE_BYTE
+   1DFB C9 22         [ 2] 2150         cmp     #0x22
+   1DFD 90 BA         [ 4] 2151         bcc     TESTLOOP                                ; ignore if < 0x22
+   1DFF C9 40         [ 2] 2152         cmp     #0x40
+   1E01 B0 02         [ 4] 2153         bcs     L1E05
+   1E03 85 68         [ 3] 2154         sta     CURR_CHANNEL                            ; new channel (0x22-0x3F)
+   1E05                    2155 L1E05:
+   1E05 A5 68         [ 3] 2156         lda     CURR_CHANNEL
+   1E07 29 7E         [ 2] 2157         and     #0x7E
+   1E09 38            [ 2] 2158         sec
+   1E0A E9 22         [ 2] 2159         sbc     #0x22
+   1E0C C9 02         [ 2] 2160         cmp     #0x02
+   1E0E F0 0E         [ 4] 2161         beq     L1E1E
+   1E10 C9 16         [ 2] 2162         cmp     #0x16
+   1E12 F0 0A         [ 4] 2163         beq     L1E1E
+   1E14 48            [ 3] 2164         pha
+   1E15 A9 14         [ 2] 2165         lda     #0x14                                   ; show data: 2 secs
+   1E17 85 5E         [ 3] 2166         sta     TIMER_100MS_A
+   1E19 A9 00         [ 2] 2167         lda     #0x00                                   ; animations stop
+   1E1B 85 4F         [ 3] 2168         sta     AUTO_ON
+   1E1D 68            [ 4] 2169         pla
+   1E1E                    2170 L1E1E:
+   1E1E AA            [ 2] 2171         tax
+   1E1F BD 51 1C      [ 5] 2172         lda     CHNLTBL,x                               ; look up the channel handler
+   1E22 85 6C         [ 3] 2173         sta     CHNL_VEC
+   1E24 BD 52 1C      [ 5] 2174         lda     CHNLTBL+1,x
+   1E27 85 6D         [ 3] 2175         sta     CHNL_VEC+1
+   1E29 20 2F 1E      [ 6] 2176         jsr     TESTJMP                                 ; call it
+   1E2C 4C B9 1D      [ 3] 2177         jmp     TESTLOOP
+                           2178 ;
+   1E2F                    2179 TESTJMP:
+   1E2F 6C 6C 00      [ 5] 2180         jmp     [CHNL_VEC]                              ; INFO: indirect jump
+                           2181 ;
+                           2182 ;       Lamp test
+                           2183 ;
+   1E32                    2184 LAMPTEST:
+   1E32 20 B9 1E      [ 6] 2185         jsr     INITBRDS                                ; init boards
+   1E35 A9 FF         [ 2] 2186         lda     #0xFF                                   ; NEXT: lamp test, all lights on
+   1E37 85 98         [ 3] 2187         sta     board_7_periph$ddr_reg_a
+   1E39 85 9A         [ 3] 2188         sta     board_7_periph$ddr_reg_b
+   1E3B 85 9C         [ 3] 2189         sta     board_8_periph$ddr_reg_a
+   1E3D 85 9E         [ 3] 2190         sta     board_8_periph$ddr_reg_b
+   1E3F 8D 02 02      [ 4] 2191         sta     U18_PORTB                               ; and all button lights
+   1E42 A9 02         [ 2] 2192         lda     #0x02
+   1E44 20 61 12      [ 6] 2193         jsr     UARTSEND                                ; send "S",0x02 to the satellite
+   1E47                    2194 LAMPHANG:
+   1E47 4C 47 1E      [ 3] 2195         jmp     LAMPHANG                                ; hang here forever
+                           2196 ;
+   1E4A                    2197 L1E4A:
+   1E4A 4C 4A 1E      [ 3] 2198         jmp     L1E4A                                   ; unused
+                           2199 ;
+                           2200 ;       Power-on hardware init
+                           2201 ;
+   1E4D                    2202 POWERON:
+   1E4D D8            [ 2] 2203         cld                                             ; No decimal mode
+   1E4E 78            [ 2] 2204         sei                                             ; Disable interrupts during init
+   1E4F A9 00         [ 2] 2205         lda     #0x00                                   ; Clear RAM
+   1E51 A2 10         [ 2] 2206         ldx     #0x10                                   ; from 0x0010 to 0x007F
+   1E53                    2207 ZERORAM:
+   1E53 95 00         [ 4] 2208         sta     RAM_start,x
+   1E55 E8            [ 2] 2209         inx
+   1E56 E0 80         [ 2] 2210         cpx     #0x80
+   1E58 D0 F9         [ 4] 2211         bne     ZERORAM
+   1E5A A9 00         [ 2] 2212         lda     #0x00                                   ; Initialize these registers to 0x00
+   1E5C 8D 01 03      [ 4] 2213         sta     transport_control_reg_a                 ; Clear transport control A, select DDRA
+   1E5F 8D 02 02      [ 4] 2214         sta     U18_PORTB                               ; All button lights off
+   1E62 8D 81 03      [ 4] 2215         sta     audio_control_reg_a                     ; Clear audio control A, select DDRA
+   1E65 8D 83 03      [ 4] 2216         sta     audio_control_reg_b                     ; Clear audio control B, select DDRB
+   1E68 8D 05 02      [ 4] 2217         sta     U18_edge_detect_control_DI_pos          ; Detect PROG button release
+   1E6B 8D 85 02      [ 4] 2218         sta     U19_edge_detect_control_DI_pos          ; Detect AGC8 rising edge
+   1E6E 8D 06 02      [ 4] 2219         sta     U18_06                                  ; Enable PROG falling edge irq
+   1E71 8D 86 02      [ 4] 2220         sta     U19_06                                  ; Enable AGC8 falling edge irq
+   1E74 8D 03 03      [ 4] 2221         sta     transport_control_reg_b                 ; Clear transport control B, select DDRB
+   1E77 8D 01 02      [ 4] 2222         sta     U18_DDRA                                ; Buttons are inputs
+   1E7A 8D 82 02      [ 4] 2223         sta     U19_PORTB                               ; CPU card lights off
+   1E7D A9 02         [ 2] 2224         lda     #0x02
+   1E7F 8D 81 02      [ 4] 2225         sta     U19_DDRA                                ; AGC and MIKESW are inputs, RESET Light output
+   1E82 8D 80 02      [ 4] 2226         sta     U19_PORTA                               ; turn on RESET button light
+   1E85 A9 FF         [ 2] 2227         lda     #0xFF
+   1E87 8D 82 03      [ 4] 2228         sta     audio_periph$ddr_reg_b                  ; DAC08 outputs
+   1E8A 8D 03 02      [ 4] 2229         sta     U18_DDRB                                ; Button lights are outputs
+   1E8D 8D 83 02      [ 4] 2230         sta     U19_DDRB                                ; CPU card lights are outputs
+   1E90 A9 FC         [ 2] 2231         lda     #0xFC
+   1E92 8D 02 03      [ 4] 2232         sta     transport_periph$ddr_reg_b              ; transport control, chip control are outputs, PB1 & PB0 inputs
+   1E95 A9 2E         [ 2] 2233         lda     #0x2E
+   1E97 8D 01 03      [ 4] 2234         sta     transport_control_reg_a                 ; transport CA2 is Read strobe (~DDR), set IRQA bit on ~DR low to high
+   1E9A 8D 03 03      [ 4] 2235         sta     transport_control_reg_b                 ; transport CB2 is Write strobe (~THRL), set IRQB bit on CB1 low to high
+   1E9D A9 3C         [ 2] 2236         lda     #0x3C
+   1E9F 8D 83 03      [ 4] 2237         sta     audio_control_reg_b                     ; CB2 high - Disable Tape Audio
+   1EA2 8D 81 03      [ 4] 2238         sta     audio_control_reg_a                     ; CA2 high - Disable BG Audio
+   1EA5 A9 64         [ 2] 2239         lda     #0x64                                   ; 100 - init 1 msec master counter
+   1EA7 85 5D         [ 3] 2240         sta     TIMER_1MS_R
+   1EA9 A9 03         [ 2] 2241         lda     #0x03
+   1EAB 8D 02 01      [ 4] 2242         sta     UART_02                                 ; 6850 Master Reset
+   1EAE EA            [ 2] 2243         nop                                             ; Wait a bit
+   1EAF A9 09         [ 2] 2244         lda     #0x09                                   ; 000 010 01 = div by 16, 7E1, no interrupts
+   1EB1 8D 02 01      [ 4] 2245         sta     UART_02                                 ; 6850 control
+   1EB4 58            [ 2] 2246         cli
+   1EB5 8D 1C 02      [ 4] 2247         sta     U18_1C                                  ; start 6532 timer (irq on); IRQ then reloads for 1ms
+   1EB8 60            [ 6] 2248         rts
+                           2249 ;
+                           2250 ;       Init boards: 1-6 off, 7/8 from CFG_LIGHT*, and in 'V' mode the CFG_V* preset
+                           2251 ;
+   1EB9                    2252 INITBRDS:
+   1EB9 A2 00         [ 2] 2253         ldx     #0x00
+   1EBB                    2254 NEXTBRD:
+   1EBB A9 30         [ 2] 2255         lda     #0x30
+   1EBD 95 81         [ 4] 2256         sta     board_1_control_reg_a,x                 ; boardX CA2 low, DDR select
+   1EBF 95 83         [ 4] 2257         sta     board_1_control_reg_b,x                 ; boardX CB2 low, DDR select
+   1EC1 A9 FF         [ 2] 2258         lda     #0xFF
+   1EC3 95 80         [ 4] 2259         sta     board_1_periph$ddr_reg_a,x              ; all A pins to outputs
+   1EC5 95 82         [ 4] 2260         sta     board_1_periph$ddr_reg_b,x              ; all B pins to outputs
+   1EC7 A9 34         [ 2] 2261         lda     #0x34
+   1EC9 95 81         [ 4] 2262         sta     board_1_control_reg_a,x                 ; A peripheral selected
+   1ECB 95 83         [ 4] 2263         sta     board_1_control_reg_b,x                 ; B peripheral selected
+   1ECD A9 00         [ 2] 2264         lda     #0x00
+   1ECF 95 80         [ 4] 2265         sta     board_1_periph$ddr_reg_a,x              ; A solenoids off
+   1ED1 95 82         [ 4] 2266         sta     board_1_periph$ddr_reg_b,x              ; B solenoids off
+   1ED3 E8            [ 2] 2267         inx
+   1ED4 E8            [ 2] 2268         inx
+   1ED5 E8            [ 2] 2269         inx
+   1ED6 E8            [ 2] 2270         inx
+   1ED7 E0 18         [ 2] 2271         cpx     #0x18                                   ; do for boards 1-6
+   1ED9 90 E0         [ 4] 2272         bcc     NEXTBRD
+   1EDB A9 30         [ 2] 2273         lda     #0x30
+   1EDD 85 99         [ 3] 2274         sta     board_7_control_reg_a                   ; boards 7/8 CA2/CB2 low, DDR select
+   1EDF 85 9B         [ 3] 2275         sta     board_7_control_reg_b
+   1EE1 85 9D         [ 3] 2276         sta     board_8_control_reg_a
+   1EE3 85 9F         [ 3] 2277         sta     board_8_control_reg_b
+   1EE5 A9 FF         [ 2] 2278         lda     #0xFF
+   1EE7 85 98         [ 3] 2279         sta     board_7_periph$ddr_reg_a                ; all pins to outputs
+   1EE9 85 9A         [ 3] 2280         sta     board_7_periph$ddr_reg_b
+   1EEB 85 9C         [ 3] 2281         sta     board_8_periph$ddr_reg_a
+   1EED 85 9E         [ 3] 2282         sta     board_8_periph$ddr_reg_b
+   1EEF A9 34         [ 2] 2283         lda     #0x34
+   1EF1 85 99         [ 3] 2284         sta     board_7_control_reg_a                   ; peripheral selected
+   1EF3 85 9B         [ 3] 2285         sta     board_7_control_reg_b
+   1EF5 85 9D         [ 3] 2286         sta     board_8_control_reg_a
+   1EF7 85 9F         [ 3] 2287         sta     board_8_control_reg_b
+   1EF9 AD 00 10      [ 4] 2288         lda     CFG_LIGHT7A                             ; boards 7/8 lights from the settings
+   1EFC 85 98         [ 3] 2289         sta     board_7_periph$ddr_reg_a
+   1EFE AD 01 10      [ 4] 2290         lda     CFG_LIGHT7B
+   1F01 85 9A         [ 3] 2291         sta     board_7_periph$ddr_reg_b
+   1F03 AD 02 10      [ 4] 2292         lda     CFG_LIGHT8A
+   1F06 85 9C         [ 3] 2293         sta     board_8_periph$ddr_reg_a
+   1F08 AD 03 10      [ 4] 2294         lda     CFG_LIGHT8B
+   1F0B 85 9E         [ 3] 2295         sta     board_8_periph$ddr_reg_b
+   1F0D A5 72         [ 3] 2296         lda     CNT_V                                   ; 'V' mode?
+   1F0F F0 23         [ 4] 2297         beq     L1F34
+   1F11 AD 07 10      [ 4] 2298         lda     CFG_V1A                                 ; yes, load the preset
+   1F14 85 80         [ 3] 2299         sta     board_1_periph$ddr_reg_a
+   1F16 AD 09 10      [ 4] 2300         lda     CFG_V5A
+   1F19 85 90         [ 3] 2301         sta     board_5_periph$ddr_reg_a
+   1F1B AD 08 10      [ 4] 2302         lda     CFG_V2A
+   1F1E 85 84         [ 3] 2303         sta     board_2_periph$ddr_reg_a
+   1F20 AD 0B 10      [ 4] 2304         lda     CFG_V3A
+   1F23 85 88         [ 3] 2305         sta     board_3_periph$ddr_reg_a
+   1F25 AD 0A 10      [ 4] 2306         lda     CFG_V4A
+   1F28 85 8C         [ 3] 2307         sta     board_4_periph$ddr_reg_a
+   1F2A AD 0C 10      [ 4] 2308         lda     CFG_V8A
+   1F2D 85 9C         [ 3] 2309         sta     board_8_periph$ddr_reg_a
+   1F2F AD 0D 10      [ 4] 2310         lda     CFG_V8B
+   1F32 85 9E         [ 3] 2311         sta     board_8_periph$ddr_reg_b
+   1F34                    2312 L1F34:
+   1F34 A9 24         [ 2] 2313         lda     #0x24
+   1F36 85 68         [ 3] 2314         sta     CURR_CHANNEL                            ; no channel selected (0x24 is ignored)
+   1F38 A9 00         [ 2] 2315         lda     #0x00
+   1F3A 85 6B         [ 3] 2316         sta     CURR_PORT+1
+   1F3C 85 54         [ 3] 2317         sta     BLINK_5B
+   1F3E AD 00 03      [ 4] 2318         lda     transport_periph$ddr_reg_a
+   1F41 A0 00         [ 2] 2319         ldy     #0x00
+   1F43 60            [ 6] 2320         rts
+                           2321 ;
+                           2322 ;       Init boards 1-5 (board 5B is left alone), and in 'V' mode the CFG_V* preset for 1-5A
+                           2323 ;
+   1F44                    2324 INITBRD15:
+   1F44 A2 00         [ 2] 2325         ldx     #0x00
+   1F46                    2326 L1F46:
+   1F46 A9 30         [ 2] 2327         lda     #0x30
+   1F48 95 81         [ 4] 2328         sta     board_1_control_reg_a,x                 ; boardX CA2 low, DDR select
+   1F4A 95 83         [ 4] 2329         sta     board_1_control_reg_b,x                 ; boardX CB2 low, DDR select
+   1F4C A9 FF         [ 2] 2330         lda     #0xFF
+   1F4E 95 80         [ 4] 2331         sta     board_1_periph$ddr_reg_a,x              ; all A pins to outputs
+   1F50 95 82         [ 4] 2332         sta     board_1_periph$ddr_reg_b,x              ; all B pins to outputs
+   1F52 A9 34         [ 2] 2333         lda     #0x34
+   1F54 95 81         [ 4] 2334         sta     board_1_control_reg_a,x                 ; A peripheral selected
+   1F56 95 83         [ 4] 2335         sta     board_1_control_reg_b,x                 ; B peripheral selected
+   1F58 A9 00         [ 2] 2336         lda     #0x00
+   1F5A 95 80         [ 4] 2337         sta     board_1_periph$ddr_reg_a,x              ; A solenoids off
+   1F5C E0 10         [ 2] 2338         cpx     #0x10                                   ; board 5?
+   1F5E F0 02         [ 4] 2339         beq     L1F62
+   1F60 95 82         [ 4] 2340         sta     board_1_periph$ddr_reg_b,x              ; no, B solenoids off
+   1F62                    2341 L1F62:
+   1F62 E8            [ 2] 2342         inx
+   1F63 E8            [ 2] 2343         inx
+   1F64 E8            [ 2] 2344         inx
+   1F65 E8            [ 2] 2345         inx
+   1F66 E0 14         [ 2] 2346         cpx     #0x14                                   ; do for boards 1-5
+   1F68 90 DC         [ 4] 2347         bcc     L1F46
+   1F6A A5 72         [ 3] 2348         lda     CNT_V                                   ; 'V' mode?
+   1F6C F0 19         [ 4] 2349         beq     L1F87
+   1F6E AD 07 10      [ 4] 2350         lda     CFG_V1A                                 ; yes, load the preset
+   1F71 85 80         [ 3] 2351         sta     board_1_periph$ddr_reg_a
+   1F73 AD 09 10      [ 4] 2352         lda     CFG_V5A
+   1F76 85 90         [ 3] 2353         sta     board_5_periph$ddr_reg_a
+   1F78 AD 08 10      [ 4] 2354         lda     CFG_V2A
+   1F7B 85 84         [ 3] 2355         sta     board_2_periph$ddr_reg_a
+   1F7D AD 0B 10      [ 4] 2356         lda     CFG_V3A
+   1F80 85 88         [ 3] 2357         sta     board_3_periph$ddr_reg_a
+   1F82 AD 0A 10      [ 4] 2358         lda     CFG_V4A
+   1F85 85 8C         [ 3] 2359         sta     board_4_periph$ddr_reg_a
+   1F87                    2360 L1F87:
+   1F87 A9 24         [ 2] 2361         lda     #0x24
+   1F89 85 68         [ 3] 2362         sta     CURR_CHANNEL                            ; no channel selected (0x24 is ignored)
+   1F8B A9 00         [ 2] 2363         lda     #0x00
+   1F8D 85 6B         [ 3] 2364         sta     CURR_PORT+1
+   1F8F 85 54         [ 3] 2365         sta     BLINK_5B
+   1F91 AD 00 03      [ 4] 2366         lda     transport_periph$ddr_reg_a
+   1F94 A0 00         [ 2] 2367         ldy     #0x00
+   1F96 60            [ 6] 2368         rts
+                           2369 ;
+                           2370 ;       Expansion hooks
+                           2371 ;
+   1F97                    2372 HOOK_IDLE:
+   1F97 60            [ 6] 2373         rts                                             ; Expansion hook: carry set = A holds a byte to process
+                           2374 ;
+   1F98 60            [ 6] 2375         rts                                             ; unused
+                           2376 ;
+   1F99                    2377 HOOK_BYTE:
+   1F99 60            [ 6] 2378         rts                                             ; Expansion hook: filter each tape byte in A
+                           2379 ;
+   1F9A 60            [ 6] 2380         rts                                             ; unused
+                           2381 ;
+   1F9B 60            [ 6] 2382         rts                                             ; unused
+                           2383 ;
+                           2384 ;       Gap filled with 0x00 here
+                           2385 ;
+   1F9C 00 00 00 00 00 00  2386         .db     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        00 00 00 00 00 00
+        00 00 00 00
+   1FAC 00 00 00 00 00 00  2387         .db     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        00 00 00 00 00 00
+        00 00 00 00
+   1FBC 00 00 00 00 00 00  2388         .db     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        00 00 00 00 00 00
+        00 00 00 00
+   1FCC 00 00 00 00 00 00  2389         .db     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        00 00 00 00 00 00
+        00 00 00 00
+   1FDC 00 00 00 00 00 00  2390         .db     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        00 00 00 00 00 00
+        00 00 00 00
+   1FEC 00 00 00 00 00 00  2391         .db     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        00 00 00 00 00 00
+        00 00
+                           2392 
+   1FFA                    2393         .org    0x1FFA
+                           2394         ;
+                           2395         ; vectors
+                           2396         ;
+   1FFA                    2397 NMIVEC:
+   1FFA 00 00              2398         .dw     0x0000
+   1FFC                    2399 RESETVEC:
+   1FFC 76 10              2400         .dw     RESET
+   1FFE                    2401 IRQVEC:
+   1FFE 10 10              2402         .dw     IRQ
