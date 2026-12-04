@@ -2,7 +2,7 @@
                               2 
                               3 ;
                               4 ;       Pizza Time Theatre
-                              5 ;       Main Stage Program - CEC "CyberStar" (0c06)
+                              5 ;       Main Stage Program - CEC "rev 2 rnd" (0c06)
                               6 ;       Version 017-0160-04
                               7 ;       Contains the string "CyberStar program by Dave Philipsen (c) 1992"
                               8 ;
